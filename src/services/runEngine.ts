@@ -77,9 +77,13 @@ function computeSplits(
   let lastKmMarked = existingLastKmMarked;
   // Soma acumulada mantida fora do laço — evita O(n²) em corridas longas.
   let accumulatedSeconds = newSplits.reduce((acc, s) => acc + s.durationSeconds, 0);
+  // TODO: distribuir resto de arredondamento proporcionalmente por km (ints somando o total exato).
+  const pendingKm = currentKmMark - prevKmCount;
+  const totalForNew = Math.max(0, newElapsed - accumulatedSeconds);
+  const perKm = pendingKm > 0 ? totalForNew / pendingKm : 0;
 
   for (let km = prevKmCount + 1; km <= currentKmMark; km++) {
-    const splitDuration = Math.max(0, newElapsed - accumulatedSeconds);
+    const splitDuration = Math.max(1, Math.round(perKm));
     newSplits.push({
       km,
       durationSeconds: Math.round(splitDuration),

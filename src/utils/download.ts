@@ -43,7 +43,11 @@ export function downloadGpx(
   startedAt: string,
   filename: string
 ): void {
-  const time = new Date(startedAt).toISOString();
+  const escapeXml = (s: string): string =>
+    s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c] ?? c);
+  const parsed = new Date(startedAt);
+  const time = Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
+  const safeName = escapeXml(String(name ?? 'RUNOVA'));
   const points = routePoints
     .map(([lat, lon]) => `      <trkpt lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}"></trkpt>`)
     .join('\n');
@@ -51,11 +55,11 @@ export function downloadGpx(
   const gpx = `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="RUNOVA" xmlns="http://www.topografix.com/GPX/1/1">
   <metadata>
-    <name>${name}</name>
+    <name>${safeName}</name>
     <time>${time}</time>
   </metadata>
   <trk>
-    <name>${name}</name>
+    <name>${safeName}</name>
     <type>running</type>
     <trkseg>
 ${points}

@@ -69,6 +69,7 @@ export function useRunHistory(): UseRunHistoryResult {
     };
 
     const result = saveRunWithResult(runData);
+    if (result.error === 'zero_run') return result.run;
     setRuns(result.runs.length > 0 ? result.runs : [result.run]);
 
     if (!result.ok) {

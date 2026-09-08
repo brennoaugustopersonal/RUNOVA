@@ -126,9 +126,23 @@ function writeRuns(updatedRuns: RunRecord[]): StorageWriteResult {
   }
 }
 
+function newRunId(): string {
+  try {
+    const c = globalThis.crypto as Crypto | undefined;
+    if (c?.randomUUID) return c.randomUUID();
+  } catch {
+    // fallback abaixo — Math.random é suficiente como identificador local
+  }
+  return `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function isZeroRun(data: Partial<RunRecord> & Record<string, unknown>): boolean {
+  return toNonNegative(data.distanceKm) <= 0 && Math.floor(toNonNegative(data.durationSeconds)) <= 0 && Math.floor(toNonNegative(data.movingSeconds)) <= 0;
+}
+
 function buildRunEntry(newRunData: Partial<RunRecord> & Record<string, unknown>): RunRecord {
   return {
-    id: `run-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: newRunId(),
     date: new Date().toISOString(),
     ...validateRunData(newRunData),
   } as RunRecord;
@@ -139,6 +153,7 @@ function buildRunEntry(newRunData: Partial<RunRecord> & Record<string, unknown>)
  * Em caso de falha devolve a lista anterior — nunca esvazia o histórico.
  */
 export function saveRun(newRunData: Partial<RunRecord> & Record<string, unknown>): RunRecord[] {
+  if (isZeroRun(newRunData)) return getStoredRuns();
   const currentRuns = getStoredRuns();
   const updatedRuns = [buildRunEntry(newRunData), ...currentRuns].slice(0, MAX_STORAGE_ITEMS);
   const result = writeRuns(updatedRuns);
@@ -154,6 +169,7 @@ export function saveRunWithResult(
   newRunData: Partial<RunRecord> & Record<string, unknown>
 ): SaveRunResult {
   const currentRuns = getStoredRuns();
+  if (isZeroRun(newRunData)) return { ok: false, runs: currentRuns, run: buildRunEntry(newRunData), error: 'zero_run' };
   const runEntry = buildRunEntry(newRunData);
   const updatedRuns = [runEntry, ...currentRuns].slice(0, MAX_STORAGE_ITEMS);
   const result = writeRuns(updatedRuns);
@@ -196,13 +212,21 @@ export function clearStoredRuns(): RunRecord[] {
   }
 }
 
-/** Importa um histórico (merge por id, mantendo o mais recente primeiro). */
+/** Importa um histórico (merge por id, sanitizando via validateRunData + guard id/date). */
 export function importRuns(incoming: RunRecord[]): RunRecord[] {
   if (!Array.isArray(incoming)) return getStoredRuns();
   const current = getStoredRuns();
   const byId = new Map<string, RunRecord>();
-  for (const run of [...current, ...incoming]) {
+  for (const run of current) {
     if (run && typeof run.id === 'string') byId.set(run.id, run);
+  }
+  for (const raw of incoming as Array<Partial<RunRecord> & Record<string, unknown>>) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id : newRunId();
+    if (byId.has(id)) continue;
+    if (Array.isArray(raw.splits)) raw.splits = raw.splits.filter((s) => s && typeof s === 'object' && (Number.isFinite(Number((s as unknown as Record<string, unknown>).km)) || Number.isFinite(Number((s as unknown as Record<string, unknown>).durationSeconds))));
+    const ts = typeof raw.date === 'string' ? Date.parse(raw.date) : NaN;
+    byId.set(id, { ...validateRunData(raw), id, date: Number.isNaN(ts) ? new Date().toISOString() : (raw.date as string) } as RunRecord);
   }
   const merged = Array.from(byId.values())
     .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())

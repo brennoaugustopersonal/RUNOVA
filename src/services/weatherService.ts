@@ -147,7 +147,7 @@ export async function fetchCurrentWeather(
 
   const data = await fetchJson<OpenMeteoCurrent>(url);
   const current = data?.current;
-  if (!current || current.temperature_2m == null) return cache.data;
+  if (!current || current.temperature_2m == null) return cache.key === key ? cache.data : null;
 
   const code = current.weather_code ?? 0;
   const info = WMO_CODES[code] ?? { desc: 'Indisponível', emoji: '🌡️' };
@@ -203,7 +203,7 @@ export async function fetchWeatherForecast(
 
   const data = await fetchJson<OpenMeteoDaily>(url);
   const daily = data?.daily;
-  if (!daily?.time) return forecastCache.data;
+  if (!daily?.time) return forecastCache.key === key ? forecastCache.data : null;
 
   const result: ForecastDay[] = daily.time.map((date, i) => {
     const code = daily.weather_code?.[i] ?? 0;
@@ -248,7 +248,7 @@ export async function fetchAirQuality(lat: number, lon: number): Promise<AirQual
 
   const data = await fetchJson<OpenMeteoAqi>(url);
   const current = data?.current;
-  if (!current) return aqiCache.data;
+  if (!current) return aqiCache.key === key ? aqiCache.data : null;
 
   const eaqi = current.european_aqi ?? current.us_aqi ?? 0;
   const result: AirQuality = {

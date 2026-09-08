@@ -8,7 +8,6 @@ import {
   useLocation,
 } from 'react-router-dom';
 import { WifiOff, RotateCcw, X, AlertTriangle } from 'lucide-react';
-import { bluetoothHrService } from './services/bluetoothHrService';
 import { resolveMaxHeartRate } from './services/physioEstimation';
 import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
@@ -241,7 +240,6 @@ function AppContent() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [completedRunData, setCompletedRunData] = useState<RunRecord | null>(null);
-  const [bluetoothConnected, setBluetoothConnected] = useState(false);
 
   const { settings, updateSettings } = useSettings();
   const {
@@ -283,6 +281,8 @@ function AppContent() {
     connectBluetoothHr,
     disconnectBluetoothHr,
   } = useActiveRun(handleRunCompleted);
+  // Fonte única: estado do hook (useActiveRun:357). Sem clobber de onDisconnect.
+  const bluetoothConnected = runState?.bluetoothHrConnected ?? false;
 
   const handleOpenSetup = useCallback(() => setIsSetupOpen(true), []);
   const handleCloseSetup = useCallback(() => setIsSetupOpen(false), []);
@@ -309,20 +309,16 @@ function AppContent() {
   const handleConnectBluetoothHr = useCallback(async () => {
     try {
       await connectBluetoothHr();
-      setBluetoothConnected(true);
-      bluetoothHrService.onDisconnect = () => setBluetoothConnected(false);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       if (!message.includes('cancel') && !message.includes('User')) {
         console.warn('Bluetooth HR:', message);
       }
-      setBluetoothConnected(false);
     }
   }, [connectBluetoothHr]);
 
   const handleDisconnectBluetoothHr = useCallback(async () => {
     await disconnectBluetoothHr();
-    setBluetoothConnected(false);
   }, [disconnectBluetoothHr]);
 
   const isRunActive =

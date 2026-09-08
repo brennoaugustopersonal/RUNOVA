@@ -77,7 +77,7 @@ describe('saveRun', () => {
     expect(result.length).toBe(1);
     expect(result[0].distanceKm).toBe(5.0);
     expect(result[0]).toHaveProperty('id');
-    expect(result[0].id).toMatch(/^run-\d+-[a-z0-9]+$/);
+    expect(result[0].id).toMatch(/^(run-\d+-[a-z0-9]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/);
     expect(result[0]).toHaveProperty('date');
   });
 
@@ -96,12 +96,9 @@ describe('saveRun', () => {
     expect(run1[0].id).not.toBe(run2[0].id);
   });
 
-  it('valida e normaliza dados da corrida', () => {
+  it('descarta zero-run normalizado (dist/dur/moving <= 0)', () => {
     const result = saveRun({ distanceKm: -5, durationSeconds: 'abc', calories: null });
-    expect(result[0].distanceKm).toBe(0);
-    expect(result[0].durationSeconds).toBe(0);
-    expect(result[0].calories).toBe(0);
-    expect(result[0].completedGoal).toBe(false);
+    expect(result.length).toBe(0);
   });
 
   it('preserva routePoints e splits válidos', () => {
