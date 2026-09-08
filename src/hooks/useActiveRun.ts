@@ -38,6 +38,8 @@ function resetGpsTracking(state: RunState): RunState {
     currentPaceMinKm: 0,
     rollingPaces: [],
     gpsDegraded: false,
+    gpsErrorCode: null,
+    gpsErrorMessage: null,
   };
 }
 
@@ -132,6 +134,14 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
       if (completeTimeoutRef.current) clearTimeout(completeTimeoutRef.current);
       if (snapshotTimerRef.current) clearInterval(snapshotTimerRef.current);
       if (timerRef.current) clearInterval(timerRef.current);
+      if (watchGpsRef.current != null && 'geolocation' in navigator) {
+        try {
+          navigator.geolocation.clearWatch(watchGpsRef.current);
+        } catch {
+          // limpeza best-effort no unmount
+        }
+        watchGpsRef.current = null;
+      }
       void releaseWakeLock();
     },
     [releaseWakeLock]
@@ -195,7 +205,7 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
   }, [runStatus]);
 
   const requestStartRun = useCallback(
-    (targetDistanceKm: number, targetDurationMinutes: number, mode: RunMode = 'simulation') => {
+    (targetDistanceKm: number, targetDurationMinutes: number, mode: RunMode = 'gps') => {
       pendingConfigRef.current = { targetDistanceKm, targetDurationMinutes, mode };
       setShowCountdown(true);
     },
@@ -376,9 +386,22 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
           );
         });
       },
-      () => {
-        // Mantém o modo GPS — apenas sinaliza degradação, nunca cai para simulação
-        setRunState((prev) => (prev?.mode === 'gps' ? { ...prev, gpsDegraded: true } : prev));
+      (err: GeolocationPositionError) => {
+        // Nunca cai para simulação: sinaliza o motivo exato para a UI orientar.
+        const code = typeof err?.code === 'number' ? err.code : 0;
+        const message =
+          code === 1
+            ? 'Permissão de localização negada. Libere nas configurações do navegador.'
+            : code === 2
+              ? 'GPS indisponível (indoor/sem sinal). Vá para área aberta.'
+              : code === 3
+                ? 'Tempo esgotado aguardando GPS. Tentando novamente…'
+                : 'Sinal GPS fraco. Continuando com precisão reduzida.';
+        setRunState((prev) =>
+          prev?.mode === 'gps'
+            ? { ...prev, gpsDegraded: true, gpsErrorCode: code, gpsErrorMessage: message }
+            : prev
+        );
       },
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 1000 }
     );

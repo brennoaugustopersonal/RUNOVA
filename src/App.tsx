@@ -14,16 +14,24 @@ import { Header } from './components/Header';
 import { BottomNav } from './components/BottomNav';
 import type { TabKey } from './components/BottomNav';
 import { QuickSummaryCard } from './components/QuickSummaryCard';
-import { SetupRunModal } from './components/SetupRunModal';
-import { ActiveRunView } from './components/ActiveRunView';
 import { HistoryView } from './components/HistoryView';
 import { CountdownView } from './components/CountdownView';
-import { PerformanceChart } from './components/PerformanceChart';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { useRunHistory } from './hooks/useRunHistory';
 import { useActiveRun } from './hooks/useActiveRun';
 import { useSettings } from './hooks/useSettings';
 import type { RunRecord, RunMode, UnitSystem } from './types/domain';
+
+// Telas pesadas fora do bundle inicial: só carregam quando usadas.
+const SetupRunModal = lazy(() =>
+  import('./components/SetupRunModal').then((m) => ({ default: m.SetupRunModal }))
+);
+const ActiveRunView = lazy(() =>
+  import('./components/ActiveRunView').then((m) => ({ default: m.ActiveRunView }))
+);
+const PerformanceChart = lazy(() =>
+  import('./components/PerformanceChart').then((m) => ({ default: m.PerformanceChart }))
+);
 
 const RunDetailsModal = lazy(() =>
   import('./components/RunDetailsModal').then((m) => ({ default: m.RunDetailsModal }))
@@ -451,11 +459,13 @@ function AppContent() {
                     <Suspense fallback={<Skeleton height="h-24" />}>
                       <BadgesGrid runs={runs} />
                     </Suspense>
-                    <PerformanceChart
-                      currentRun={runs[0]}
-                      historyRuns={runs.slice(1)}
-                      units={settings.units}
-                    />
+                    <Suspense fallback={<Skeleton height="h-40" />}>
+                      <PerformanceChart
+                        currentRun={runs[0]}
+                        historyRuns={runs.slice(1)}
+                        units={settings.units}
+                      />
+                    </Suspense>
                     <p className="text-[10px] text-slate-500 text-center leading-relaxed px-2">
                       Calorias, FC e VO₂máx são estimativas orientativas e não substituem avaliação
                       médica. Os dados ficam apenas neste dispositivo.
@@ -469,12 +479,16 @@ function AppContent() {
         </Routes>
       </main>
 
-      <SetupRunModal
-        isOpen={isSetupOpen}
-        units={settings.units}
-        onClose={handleCloseSetup}
-        onStartRun={handleStartRun}
-      />
+      {isSetupOpen && (
+        <Suspense fallback={null}>
+          <SetupRunModal
+            isOpen={isSetupOpen}
+            units={settings.units}
+            onClose={handleCloseSetup}
+            onStartRun={handleStartRun}
+          />
+        </Suspense>
+      )}
 
       {isSettingsOpen && (
         <Suspense fallback={null}>
@@ -506,17 +520,19 @@ function AppContent() {
       {showCountdown && <CountdownView onComplete={handleCountdownComplete} />}
 
       {isRunActive && !showCountdown && (
-        <ActiveRunView
-          runState={runState}
-          units={settings.units}
-          onPause={pauseRun}
-          onResume={resumeRun}
-          onFinish={finishRun}
-          onToggleSpeed={toggleSpeedMultiplier}
-          onConnectBluetoothHr={handleConnectBluetoothHr}
-          onDisconnectBluetoothHr={handleDisconnectBluetoothHr}
-          bluetoothConnected={bluetoothConnected}
-        />
+        <Suspense fallback={null}>
+          <ActiveRunView
+            runState={runState}
+            units={settings.units}
+            onPause={pauseRun}
+            onResume={resumeRun}
+            onFinish={finishRun}
+            onToggleSpeed={toggleSpeedMultiplier}
+            onConnectBluetoothHr={handleConnectBluetoothHr}
+            onDisconnectBluetoothHr={handleDisconnectBluetoothHr}
+            bluetoothConnected={bluetoothConnected}
+          />
+        </Suspense>
       )}
 
       {completedRunData && (

@@ -53,6 +53,10 @@ export interface RunState {
   lastPosition: GeoPosition | null;
   gpsAccuracy: number | null;
   gpsDegraded: boolean;
+  /** Código do último erro do watchPosition (1=permissão, 2=indisponível, 3=timeout). */
+  gpsErrorCode?: number | null;
+  /** Mensagem legível do último erro de GPS para exibir na UI. */
+  gpsErrorMessage?: string | null;
   /** true quando nenhum movimento válido é detectado há alguns segundos. */
   isStationary: boolean;
   /** Fixes já aceitos — os primeiros são descartados (aquecimento do GPS). */

@@ -27,8 +27,8 @@ const PAGE_SIZE = 10;
 const FILTERS = [
   { key: 'all', label: 'Todas' },
   { key: 'goal', label: 'Meta alcançada' },
-  { key: 'gps', label: 'GPS' },
-  { key: 'simulation', label: 'Simulação' },
+  { key: 'gps', label: 'GPS real' },
+  { key: 'simulation', label: 'Demo' },
 ] as const;
 
 const SORT_OPTIONS = [

@@ -9,6 +9,7 @@ import {
 } from '../services/storageService';
 import { computeStats } from '../services/statsService';
 import { calculatePace, calculateSpeed } from '../utils/calculations';
+import { isPaceReliable } from '../services/runEngine';
 import { fetchElevationGain } from '../services/elevationService';
 import { reverseGeocode } from '../services/weatherService';
 import type { RunRecord, RunState, RunStats } from '../types/domain';
@@ -44,6 +45,9 @@ export function useRunHistory(): UseRunHistoryResult {
       activeRunState.movingSeconds > 0 ? activeRunState.movingSeconds : 0
     );
     const distanceKm = activeRunState.currentDistanceKm;
+    // Ritmo fantasma: 50 m em 4 s daria 1'20"/km. Abaixo de 100 m + 30 s
+    // em movimento o ritmo exibe "--" em vez de recorde mundial.
+    const reliable = isPaceReliable(distanceKm, movingSeconds);
 
     const runData = {
       distanceKm,
@@ -51,9 +55,9 @@ export function useRunHistory(): UseRunHistoryResult {
       durationSeconds: Math.round(activeRunState.elapsedSeconds),
       movingSeconds,
       targetDurationSeconds: activeRunState.targetDurationSeconds,
-      paceMinKm: calculatePace(distanceKm, movingSeconds),
+      paceMinKm: reliable ? calculatePace(distanceKm, movingSeconds) : 0,
       targetPaceMinKm: activeRunState.targetPaceMinKm,
-      speedKmh: calculateSpeed(distanceKm, movingSeconds),
+      speedKmh: reliable ? calculateSpeed(distanceKm, movingSeconds) : 0,
       calories: activeRunState.calories,
       completedGoal: activeRunState.currentDistanceKm >= activeRunState.targetDistanceKm,
       routePoints: activeRunState.routePoints || [],

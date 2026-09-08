@@ -32,6 +32,20 @@ const STATIONARY_AFTER_S = 15;
 /** Precisão assumida quando o dispositivo não informa nenhuma. */
 const ASSUMED_ACCURACY_M = 20;
 
+/**
+ * Limites de confiabilidade para ritmo/velocidade médios.
+ * Abaixo disto o cálculo é matematicamente válido mas sem sentido esportivo:
+ * 50 m em 4 s daria 1'20"/km (recorde mundial) para uma andada.
+ * A UI e o histórico devem exibir "--" em vez de um recorde fantasma.
+ */
+export const MIN_RELIABLE_DISTANCE_KM = 0.1;
+export const MIN_RELIABLE_MOVING_S = 30;
+
+export function isPaceReliable(distanceKm: number, movingSeconds: number): boolean {
+  if (!Number.isFinite(distanceKm) || !Number.isFinite(movingSeconds)) return false;
+  return distanceKm >= MIN_RELIABLE_DISTANCE_KM && movingSeconds >= MIN_RELIABLE_MOVING_S;
+}
+
 const HR_SAMPLE_INTERVAL_S = 5;
 const MAX_HR_SAMPLES = 600; // 600 × 5s = 50 min
 const MAX_ROLLING_PACES = 10;
@@ -368,7 +382,13 @@ export function processGpsUpdate(
 
   // Fixes imprecisos não movem a distância, mas atualizam o indicador de sinal.
   if (accuracy != null && Number.isFinite(accuracy) && accuracy > MAX_GPS_ACCURACY_M) {
-    return { ...state, gpsAccuracy: Math.round(accuracy), gpsDegraded: true };
+    return {
+      ...state,
+      gpsAccuracy: Math.round(accuracy),
+      gpsDegraded: true,
+      gpsErrorCode: null,
+      gpsErrorMessage: `Precisão baixa (±${Math.round(accuracy)} m). Vá para área aberta.`,
+    };
   }
 
   const profile = getProfile();
@@ -469,6 +489,8 @@ export function processGpsUpdate(
     progressPercent,
     gpsAccuracy: Math.round(acc),
     gpsDegraded: false,
+    gpsErrorCode: null,
+    gpsErrorMessage: null,
     gpsFixCount: fixCount,
     isStationary,
     lastMovementTs,

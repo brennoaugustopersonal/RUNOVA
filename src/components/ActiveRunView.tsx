@@ -86,7 +86,9 @@ function ActiveRunViewFn({
   bluetoothConnected = false,
 }: ActiveRunViewProps) {
   const [isMuted, setIsMuted] = useState(voiceService.muted);
-  const [viewMode, setViewMode] = useState<'ring' | 'map'>('ring');
+  const [viewMode, setViewMode] = useState<'ring' | 'map'>(() =>
+    runState?.mode === 'gps' ? 'map' : 'ring'
+  );
   const [btConnecting, setBtConnecting] = useState(false);
   const [confirmFinish, setConfirmFinish] = useState(false);
 
@@ -127,6 +129,8 @@ function ActiveRunViewFn({
     mode,
     gpsAccuracy,
     gpsDegraded,
+    gpsFixCount,
+    gpsErrorMessage,
     elevationGainM,
     splits,
     isStationary,
@@ -135,6 +139,11 @@ function ActiveRunViewFn({
 
   const isPaused = status === 'paused';
   const isStopped = mode === 'gps' && !isPaused && isStationary;
+  const awaitingGpsFix =
+    mode === 'gps' && !isPaused && (gpsFixCount ?? 0) <= 2 && routePoints.length === 0;
+  const noMovementYet =
+    mode === 'gps' && !isPaused && !awaitingGpsFix && elapsedSeconds >= 5 && currentDistanceKm < 0.02;
+  const isShortRun = elapsedSeconds < 60 || currentDistanceKm < 0.2;
   const unit = distanceUnitLabel(units);
 
   const strokeWidth = 12;
@@ -190,12 +199,14 @@ function ActiveRunViewFn({
               {isPaused
                 ? 'EM PAUSA'
                 : mode === 'gps'
-                  ? gpsDegraded
-                    ? 'GPS FRACO'
-                    : isStopped
-                      ? 'PARADO'
-                      : 'GPS AO VIVO'
-                  : 'SIMULADOR'}
+                  ? awaitingGpsFix
+                    ? 'BUSCANDO GPS…'
+                    : gpsDegraded
+                      ? 'GPS FRACO'
+                      : isStopped
+                        ? 'PARADO'
+                        : 'GPS AO VIVO'
+                  : 'DEMO'}
             </span>
             {mode === 'gps' && gpsAccuracy != null && (
               <span className="text-[10px] text-slate-400 font-mono">±{gpsAccuracy} m</span>
@@ -271,6 +282,30 @@ function ActiveRunViewFn({
           </div>
         </div>
 
+        {(awaitingGpsFix || noMovementYet || (mode === 'gps' && gpsErrorMessage)) && !isPaused && (
+          <div className="relative z-10 space-y-2" role="status">
+            {awaitingGpsFix && (
+              <p className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/20 text-[11px] text-sky-200 leading-relaxed">
+                Buscando sinal GPS… vá para área aberta e comece a se mover. O cronômetro corre,
+                mas a distância só anda com fixes reais (±25 m ou melhor, mín. 8 m).
+              </p>
+            )}
+            {mode === 'gps' && gpsErrorMessage && !awaitingGpsFix && (
+              <p className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200 leading-relaxed">
+                {gpsErrorMessage}
+              </p>
+            )}
+            {noMovementYet && !awaitingGpsFix && (
+              <p className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-300 leading-relaxed">
+                Nenhum deslocamento válido ainda
+                {gpsAccuracy != null ? ` (precisão atual ±${gpsAccuracy} m)` : ''}. Caminhe/correr
+                ao ar livre — indoor o GPS não mede distância de propósito, para não inventar
+                metros.
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Anel duplo ou mapa */}
         <div className="relative z-10 flex flex-col items-center justify-center my-auto py-2">
           {viewMode === 'map' ? (
@@ -284,6 +319,13 @@ function ActiveRunViewFn({
               <p className="text-center text-[11px] text-slate-400 font-medium">
                 {routePoints.length} pontos gravados · faltam{' '}
                 {formatDistance(remainingKm, 2, units)} {unit}
+                {mode === 'gps' && (
+                  <>
+                    {' '}· {gpsFixCount ?? 0} fixes
+                    {gpsAccuracy != null && ` (±${gpsAccuracy} m)`} · em movimento{' '}
+                    {formatTime(movingSeconds)}
+                  </>
+                )}
               </p>
             </div>
           ) : (
@@ -503,7 +545,11 @@ function ActiveRunViewFn({
       <ConfirmDialog
         isOpen={confirmFinish}
         title="Finalizar corrida?"
-        message={`Você percorreu ${formatDistance(currentDistanceKm, 2, units)} ${unit} em ${formatTime(elapsedSeconds)}. A sessão será salva no histórico.`}
+        message={
+          isShortRun
+            ? `Você percorreu ${formatDistance(currentDistanceKm, 2, units)} ${unit} em ${formatTime(elapsedSeconds)}. Corrida muito curta: ritmo e calorias ainda não são confiáveis (mín. 100 m e 30 s em movimento). Finalizar mesmo assim?`
+            : `Você percorreu ${formatDistance(currentDistanceKm, 2, units)} ${unit} em ${formatTime(elapsedSeconds)} (${formatTime(movingSeconds)} em movimento). A sessão será salva no histórico.`
+        }
         confirmLabel="Finalizar"
         cancelLabel="Continuar correndo"
         onConfirm={() => {

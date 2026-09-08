@@ -90,6 +90,8 @@ function SessionSummaryModalFn({
   const unit = distanceUnitLabel(units);
   const movingSeconds = runData.movingSeconds ?? durationSeconds;
   const stoppedSeconds = Math.max(0, durationSeconds - movingSeconds);
+  const isUnreliable = distanceKm < 0.1 || movingSeconds < 30;
+  const isGps = runData.mode === 'gps';
 
   // Comparação só faz sentido com distância real percorrida; e o desvio é
   // limitado a ±99,9 % para nunca exibir algo como "−1077,7 %".
@@ -146,9 +148,25 @@ function SessionSummaryModalFn({
             {completedGoal ? 'Objetivo concluído!' : 'Sessão finalizada!'}
           </h2>
           <p className="text-xs text-slate-400">
+            <span
+              className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${
+                isGps
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                  : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+              }`}
+            >
+              {isGps ? 'GPS real' : 'Demo indoor'}
+            </span>{' '}
             Métricas salvas neste dispositivo. Bom trabalho!
           </p>
         </div>
+
+        {isUnreliable && (
+          <p className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-200 leading-relaxed" role="note">
+            Sessão muito curta para ritmo confiável (mín. 100 m e 30 s em movimento). Distância e
+            tempo são reais; ritmo/velocidade exibem “--” em vez de recorde fantasma.
+          </p>
+        )}
 
         {routePoints.length > 0 && <RouteMap routePoints={routePoints} height="180px" />}
 
@@ -171,7 +189,7 @@ function SessionSummaryModalFn({
             </dt>
             <dd className="text-xl font-extrabold text-white font-mono">
               {formatTime(durationSeconds)}
-              {stoppedSeconds > 30 && (
+              {stoppedSeconds > 10 && (
                 <span className="block text-[10px] font-medium text-slate-500 font-sans">
                   {formatTime(movingSeconds)} em movimento
                 </span>

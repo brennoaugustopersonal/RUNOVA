@@ -117,7 +117,7 @@ describe('useActiveRun', () => {
     expect(result.current.showCountdown).toBe(false);
     expect(result.current.runState).not.toBeNull();
     expect(result.current.runState.status).toBe('running');
-    expect(createInitialRunState).toHaveBeenCalledWith(5, 30, 'simulation');
+    expect(createInitialRunState).toHaveBeenCalledWith(5, 30, 'gps');
   });
 
   it('pauseRun muda status para paused', () => {

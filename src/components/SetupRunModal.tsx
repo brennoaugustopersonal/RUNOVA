@@ -31,29 +31,47 @@ interface SetupRunModalProps {
 function SetupRunModalFn({ isOpen, units = 'metric', onClose, onStartRun }: SetupRunModalProps) {
   const [distanceKm, setDistanceKm] = useState(2.1);
   const [durationMinutes, setDurationMinutes] = useState(12);
-  const [mode, setMode] = useState<RunMode>('simulation');
+  const [mode, setMode] = useState<RunMode>('gps');
   const [forecast, setForecast] = useState<ForecastDay[] | null>(null);
-  const [gpsHint, setGpsHint] = useState(false);
+  const [gpsHint, setGpsHint] = useState(true);
+  const [gpsStatus, setGpsStatus] = useState<
+    'checking' | 'ready' | 'denied' | 'unavailable' | 'unsupported'
+  >('checking');
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
 
   const containerRef = useModalA11y(isOpen, onClose);
 
   useEffect(() => {
     if (!isOpen) return undefined;
     let cancelled = false;
+    setGpsStatus('checking');
+    setGpsAccuracy(null);
 
     const loadForecast = async (lat: number, lon: number) => {
       const days = await fetchWeatherForecast(lat, lon);
       if (!cancelled && days) setForecast(days);
     };
 
-    if ('geolocation' in navigator) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => void loadForecast(pos.coords.latitude, pos.coords.longitude),
-        () => void loadForecast(...SAO_PAULO),
-        { timeout: 6000, maximumAge: 600000 }
-      );
-    } else {
+    if (!('geolocation' in navigator)) {
+      setGpsStatus('unsupported');
       void loadForecast(...SAO_PAULO);
+    } else {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (cancelled) return;
+          setGpsAccuracy(
+            typeof pos.coords.accuracy === 'number' ? Math.round(pos.coords.accuracy) : null
+          );
+          setGpsStatus('ready');
+          void loadForecast(pos.coords.latitude, pos.coords.longitude);
+        },
+        (err: GeolocationPositionError) => {
+          if (cancelled) return;
+          setGpsStatus(err?.code === 1 ? 'denied' : 'unavailable');
+          void loadForecast(...SAO_PAULO);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+      );
     }
 
     return () => {
@@ -63,13 +81,15 @@ function SetupRunModalFn({ isOpen, units = 'metric', onClose, onStartRun }: Setu
 
   const handleModeChange = useCallback((next: RunMode) => {
     setMode(next);
-    if (next === 'gps') setGpsHint(true);
+    setGpsHint(next === 'gps');
   }, []);
 
   const handleStart = useCallback(() => {
+    // GPS negado/suportado: bloqueia largada real para não gerar sessão falsa.
+    if (mode === 'gps' && (gpsStatus === 'denied' || gpsStatus === 'unsupported')) return;
     onStartRun(distanceKm, durationMinutes, mode);
     onClose();
-  }, [distanceKm, durationMinutes, mode, onClose, onStartRun]);
+  }, [distanceKm, durationMinutes, mode, gpsStatus, onClose, onStartRun]);
 
   if (!isOpen) return null;
 
@@ -78,6 +98,7 @@ function SetupRunModalFn({ isOpen, units = 'metric', onClose, onStartRun }: Setu
   const paceTooFast = expectedPaceMinKm > 0 && expectedPaceMinKm < 2.5;
   const paceVerySlow = expectedPaceMinKm > 12;
   const unit = distanceUnitLabel(units);
+  const gpsBlocked = mode === 'gps' && (gpsStatus === 'denied' || gpsStatus === 'unsupported');
 
   return (
     <div
@@ -135,21 +156,6 @@ function SetupRunModalFn({ isOpen, units = 'metric', onClose, onStartRun }: Setu
           <button
             type="button"
             role="radio"
-            aria-checked={mode === 'simulation'}
-            onClick={() => handleModeChange('simulation')}
-            className={`py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition-all ${
-              mode === 'simulation'
-                ? 'bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 shadow-glow'
-                : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Gamepad2 className="w-4 h-4" aria-hidden="true" />
-            Simulador
-          </button>
-
-          <button
-            type="button"
-            role="radio"
             aria-checked={mode === 'gps'}
             onClick={() => handleModeChange('gps')}
             className={`py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition-all ${
@@ -161,22 +167,60 @@ function SetupRunModalFn({ isOpen, units = 'metric', onClose, onStartRun }: Setu
             <Navigation className="w-4 h-4" aria-hidden="true" />
             GPS Real
           </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={mode === 'simulation'}
+            onClick={() => handleModeChange('simulation')}
+            className={`py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 transition-all ${
+              mode === 'simulation'
+                ? 'bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 shadow-glow'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Gamepad2 className="w-4 h-4" aria-hidden="true" />
+            Demo indoor
+          </button>
         </div>
 
-        {mode === 'simulation' && (
-          <p className="text-[11px] text-slate-500 leading-relaxed px-1">
-            O simulador gera telemetria e uma rota fictícia para treino indoor. Não usa GPS real e
-            os dados são marcados como simulados no histórico.
-          </p>
+        {mode === 'gps' && (
+          <div
+            className={`flex gap-2 p-3 rounded-xl border text-[11px] leading-relaxed ${
+              gpsStatus === 'ready'
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-200'
+                : gpsBlocked
+                  ? 'bg-red-500/10 border-red-500/20 text-red-200'
+                  : 'bg-sky-500/10 border-sky-500/20 text-sky-200'
+            }`}
+            role="status"
+          >
+            <Shield className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              {gpsStatus === 'checking' && 'Verificando sinal GPS no seu aparelho…'}
+              {gpsStatus === 'ready' &&
+                `GPS pronto${gpsAccuracy != null ? ` (±${gpsAccuracy} m)` : ''}. Distância e ritmo vêm do sensor real — nada é simulado.`}
+              {gpsStatus === 'denied' &&
+                'Localização bloqueada. Libere a permissão nas configurações do navegador para largar com GPS real.'}
+              {gpsStatus === 'unavailable' &&
+                'GPS indisponível agora (indoor/sem sinal). Vá para área aberta — a largada continua liberada, mas a distância só anda com fixes reais.'}
+              {gpsStatus === 'unsupported' &&
+                'Este aparelho/navegador não tem geolocalização. Use o modo Demo indoor.'}
+            </span>
+          </div>
         )}
 
         {mode === 'gps' && gpsHint && (
-          <p className="flex gap-2 p-3 rounded-xl bg-sky-500/10 border border-sky-500/20 text-[11px] text-sky-200 leading-relaxed">
-            <Shield className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" aria-hidden="true" />
-            <span>
-              O GPS é lido apenas no seu aparelho — nada é enviado a servidores. Permita o acesso
-              à localização e mantenha a tela ligada para melhor precisão.
-            </span>
+          <p className="text-[11px] text-slate-500 leading-relaxed px-1">
+            O GPS é lido apenas no seu aparelho — nada é enviado a servidores. Mantenha a tela
+            ligada: navegador não registra em segundo plano.
+          </p>
+        )}
+
+        {mode === 'simulation' && (
+          <p className="text-[11px] text-slate-500 leading-relaxed px-1">
+            Modo demonstração: gera telemetria e rota fictícias para treino indoor. Não usa GPS e
+            os dados são marcados como Demo no histórico.
           </p>
         )}
 
@@ -318,10 +362,12 @@ function SetupRunModalFn({ isOpen, units = 'metric', onClose, onStartRun }: Setu
         <button
           type="button"
           onClick={handleStart}
-          className="w-full py-4 rounded-2xl bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 font-black text-base tracking-wider shadow-glow hover:opacity-95 active:scale-[0.98] transition-all flex items-center justify-center gap-2 touch-manipulation"
+          disabled={gpsBlocked}
+          className="w-full py-4 rounded-2xl bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 font-black text-base tracking-wider shadow-glow hover:opacity-95 active:scale-[0.98] transition-all flex items-center justify-center gap-2 touch-manipulation disabled:opacity-40 disabled:cursor-not-allowed"
+          title={gpsBlocked ? 'Libere a localização para largar com GPS real' : undefined}
         >
           <Play className="w-5 h-5 fill-slate-950" aria-hidden="true" />
-          INICIAR CORRIDA
+          {gpsStatus === 'checking' && mode === 'gps' ? 'VERIFICANDO GPS…' : 'INICIAR CORRIDA'}
         </button>
       </div>
     </div>
