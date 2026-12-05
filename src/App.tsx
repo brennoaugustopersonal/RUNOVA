@@ -304,7 +304,12 @@ function AppContent() {
     (run: RunRecord) => navigate(`/run/${run.id}`),
     [navigate]
   );
-  const handleCloseDetails = useCallback(() => navigate(-1), [navigate]);
+  const handleCloseDetails = useCallback(() => {
+    // Entrada direta por link profundo não tem tela anterior dentro do app;
+    // voltar no histórico do navegador jogaria o usuário para fora dele.
+    if (location.key === 'default') navigate('/history');
+    else navigate(-1);
+  }, [location.key, navigate]);
 
   const handleConnectBluetoothHr = useCallback(async () => {
     try {

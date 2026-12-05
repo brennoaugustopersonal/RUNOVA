@@ -123,3 +123,51 @@ Nota git-local: `.gitignore` mantém `.slim/deepwork/` por exigência deepwork (
 ## 5. Blocklist — ficou só documentado (NÃO codado)
 
 Gerar PNGs; mudar SW `CacheFirst`/`NetworkFirst`/TTL; CSP prod; `inert`/focus-trap rewrite; debounce Nominatim + fila; inversão polyline; RR/mapa nav; Tailwind/Leaflet upgrade; mudanças `tickGpsRun`/`processGpsUpdate` além do guard splits.
+
+---
+
+# AUDIT RUNOVA — Fase 4 (performance, segurança e instalabilidade)
+
+Data: 2026-12-05. Baseline local: Windows, Node v24.22.2, commit `7d5717c`.
+
+## Achados tratados
+
+1. **Sincronização de rota O(n) por fix de GPS — alta.** `RouteMapInner` reprocessava todos os pontos com `setLatLngs` e recriava `LatLngBounds` a cada atualização. Em corridas longas isso degenera para custo quadrático acumulado e consome CPU/bateria durante a tela ativa. Corrigido para sincronização incremental append-only, com rebuild completo quando compressão/substituição quebra o invariante.
+2. **Nominatim sem rate-limit — alta.** Rajadas de geocodificação reversa podiam violar a política de 1 req/s do OSM e gerar 429/ban. Corrigido com agendamento mínimo de 1,1 s entre inícios de requisição e deduplicação de chamadas simultâneas para a mesma coordenada.
+3. **Superfície de dependências vulneráveis — alta.** Baseline `npm audit`: 26 achados totais; `npm audit --omit=dev`: 15 achados (1 critical, 7 high). `npm audit fix` + movimento de `vite-plugin-pwa` para `devDependencies` reduziram para 4 moderate dev-only e 0 em produção.
+4. **Instalabilidade PWA degradada — alta.** Manifest usava apenas SVG e `apple-touch-icon` também era SVG. Gerados PNG 192/512 com `purpose: "any maskable"`; mesma imagem usada nos dois papéis porque o desenho já respeita a safe zone, evitando duplicar bytes no precache.
+5. **Deep-link de detalhes podia sair do app — média.** Fechar `/run/:id` aberto diretamente chamava `navigate(-1)` e podia devolver o usuário ao histórico externo do navegador. Agora a entrada inicial cai em `/history`.
+
+## Antes vs. depois
+
+| Métrica | Antes | Depois | Delta |
+|---|---:|---:|---:|
+| Testes | 285 pass / 14 arquivos | 290 pass / 15 arquivos | +5 testes de regressão |
+| `npm audit` total | 26 (1 critical, 9 high) | 4 moderate dev-only | -85% achados; critical/high zerados |
+| `npm audit --omit=dev` | 15 (1 critical, 7 high) | 0 | superfície de produção zerada |
+| Sincronização cumulativa de 3.000 pontos da polyline | 78,93 ms | 0,74 ms | **106,7x mais rápida** |
+| Cálculo cumulativo de bounds de 3.000 pontos | 79,72 ms | 0,23 ms | **346,6x mais rápido** |
+| `npm test` | 285 pass; 2,49 s internos | 290 pass; 1,64 s internos | suite ampliada e mais rápida neste ambiente |
+| Build Vite | 2,89 s internos | 2,70 s internos | dentro de variação de máquina |
+| Precache PWA | 550,35 KiB | 602,97 KiB | +52,62 KiB por PNGs necessários à instalabilidade |
+| `dist` total | 590.812 bytes | 644.894 bytes | +9,1%, mesmo motivo |
+
+Benchmark reproduzível: `node scripts/benchmark-route-polyline.mjs`. Ele compara a estratégia legada (`setLatLngs`/bounds completos) com a estratégia incremental no mesmo processo e ambiente.
+
+## Verificação executada
+
+| Comando | Resultado |
+|---|---|
+| `npm run typecheck` | PASS |
+| `npm run lint` | PASS |
+| `npm test` | PASS — 290/290 em 15 arquivos |
+| `npm run verify` | PASS exit 0 |
+| `npm run build:only` | PASS exit 0 |
+| `node scripts/benchmark-route-polyline.mjs` | ratios polyline 106,7x; bounds 346,6x |
+| `npm audit --omit=dev` | 0 vulnerabilities |
+
+## Pontos de atenção residuais
+
+- Restam 4 moderate dev-only em `glob`/`minimatch` via `workbox-build`; não aplicar `npm audit fix --force`, porque ele rebaixa `vite-plugin-pwa` para 1.1.0 com quebra. Aguardar release compatível do Workbox/plugin.
+- GPS, Bluetooth e instalabilidade real em Android/iOS exigem dispositivo físico; esta fase validou build, testes e assets, não hardware.
+- CSP estrita e `inert`/focus-trap continuam como endurecimento recomendado, mas exigem validação visual/E2E mais ampla.

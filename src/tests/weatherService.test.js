@@ -1,5 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { fetchCurrentWeather, resetWeatherCache } from '../services/weatherService';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import {
+  fetchCurrentWeather,
+  reverseGeocode,
+  resetAllCache,
+  resetWeatherCache,
+} from '../services/weatherService';
 
 describe('fetchCurrentWeather', () => {
   beforeEach(() => {
@@ -128,5 +133,45 @@ describe('fetchCurrentWeather', () => {
       ok: true, json: async () => ({ current: { temperature_2m: 15, weather_code: 45, wind_speed_10m: 25 } }),
     });
     expect((await fetchCurrentWeather(0, 0)).windSpeed).toBe(25);
+  });
+});
+
+describe('reverseGeocode', () => {
+  beforeEach(() => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ address: { city: 'São Paulo' } }),
+    });
+    resetAllCache();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('limita rajadas a 1 requisição por segundo no Nominatim', async () => {
+    const first = reverseGeocode(-23.55, -46.63);
+    const second = reverseGeocode(-23.56, -46.64);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1099);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    await Promise.all([first, second]);
+  });
+
+  it('deduplica chamadas simultâneas para a mesma coordenada', async () => {
+    const first = reverseGeocode(-23.55, -46.63);
+    const second = reverseGeocode(-23.55, -46.63);
+
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all([first, second]);
+
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 });

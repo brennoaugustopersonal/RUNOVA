@@ -84,6 +84,8 @@ export function resetAllCache(): void {
   forecastCache = { data: null, timestamp: 0, key: '' };
   aqiCache = { data: null, timestamp: 0, key: '' };
   geocodeCache.clear();
+  geocodeInFlight.clear();
+  nextNominatimAt = 0;
 }
 
 function cacheKey(lat: number, lon: number): string {
@@ -339,6 +341,18 @@ export async function fetchElevationGain(
 // ─── Geocodificação reversa (Nominatim / OSM, gratuito) ───
 
 const geocodeCache = new Map<string, { label: string } | null>();
+const geocodeInFlight = new Map<string, Promise<{ label: string } | null>>();
+// Política de uso do Nominatim: no máximo 1 requisição/segundo por cliente.
+const NOMINATIM_MIN_INTERVAL_MS = 1100;
+let nextNominatimAt = 0;
+
+async function waitForNominatimSlot(): Promise<void> {
+  const now = Date.now();
+  const scheduledAt = Math.max(now, nextNominatimAt);
+  nextNominatimAt = scheduledAt + NOMINATIM_MIN_INTERVAL_MS;
+  const waitMs = scheduledAt - now;
+  if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+}
 
 export async function reverseGeocode(
   lat: number,
@@ -348,43 +362,56 @@ export async function reverseGeocode(
 
   const key = cacheKey(lat, lon);
   if (geocodeCache.has(key)) return geocodeCache.get(key) ?? null;
+  const pending = geocodeInFlight.get(key);
+  if (pending) return pending;
 
-  const url =
-    `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}` +
-    `&format=json&zoom=14&addressdetails=1`;
+  const request = (async () => {
+    await waitForNominatimSlot();
 
-  interface NominatimResponse {
-    name?: string;
-    address?: Record<string, string>;
+    const url =
+      `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}` +
+      `&format=json&zoom=14&addressdetails=1`;
+
+    interface NominatimResponse {
+      name?: string;
+      address?: Record<string, string>;
+    }
+    const data = await fetchJson<NominatimResponse>(url, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!data) return null;
+
+    const addr = data.address ?? {};
+    const label =
+      addr.suburb ||
+      addr.neighbourhood ||
+      addr.city_district ||
+      addr.city ||
+      addr.town ||
+      addr.village ||
+      addr.municipality ||
+      data.name ||
+      null;
+
+    const city = addr.city || addr.town || addr.village || addr.state || '';
+    const result = label
+      ? { label: city && label !== city ? `${label}, ${city}` : label }
+      : null;
+
+    geocodeCache.set(key, result);
+    if (geocodeCache.size > 50) {
+      const first = geocodeCache.keys().next().value;
+      if (first) geocodeCache.delete(first);
+    }
+    return result;
+  })();
+
+  geocodeInFlight.set(key, request);
+  try {
+    return await request;
+  } finally {
+    geocodeInFlight.delete(key);
   }
-  const data = await fetchJson<NominatimResponse>(url, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!data) return null;
-
-  const addr = data.address ?? {};
-  const label =
-    addr.suburb ||
-    addr.neighbourhood ||
-    addr.city_district ||
-    addr.city ||
-    addr.town ||
-    addr.village ||
-    addr.municipality ||
-    data.name ||
-    null;
-
-  const city = addr.city || addr.town || addr.village || addr.state || '';
-  const result = label
-    ? { label: city && label !== city ? `${label}, ${city}` : label }
-    : null;
-
-  geocodeCache.set(key, result);
-  if (geocodeCache.size > 50) {
-    const first = geocodeCache.keys().next().value;
-    if (first) geocodeCache.delete(first);
-  }
-  return result;
 }
 
 /** Localização aproximada por IP — fallback gratuito e sem chave. */

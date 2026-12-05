@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { syncRoutePolyline } from '../utils/routeSync';
 import type { GeoPosition, RoutePoint } from '../types/domain';
 
 /**
@@ -35,6 +36,7 @@ function RouteMapInner({
   const mapRef = useRef<L.Map | null>(null);
   const polylineRef = useRef<L.Polyline | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const boundsRef = useRef<L.LatLngBounds | null>(null);
   const lastFitRef = useRef(0);
   const lastPointCountRef = useRef(0);
   const [tileError, setTileError] = useState(false);
@@ -101,6 +103,8 @@ function RouteMapInner({
       mapRef.current = null;
       polylineRef.current = null;
       markerRef.current = null;
+      boundsRef.current = null;
+      lastPointCountRef.current = 0;
     };
     // Executa uma única vez: as atualizações vivem no efeito abaixo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -112,18 +116,30 @@ function RouteMapInner({
     const marker = markerRef.current;
     if (!map || !polyline || !marker) return;
 
+    const sync = syncRoutePolyline(polyline, routePoints, lastPointCountRef.current);
+    lastPointCountRef.current = sync.syncedCount;
+
+    if (routePoints.length === 0) {
+      boundsRef.current = null;
+    } else if (sync.rebuilt || !boundsRef.current) {
+      boundsRef.current = L.latLngBounds(routePoints);
+    } else {
+      const firstAppended = routePoints.length - sync.appendedCount;
+      for (let index = firstAppended; index < routePoints.length; index += 1) {
+        boundsRef.current.extend(routePoints[index]);
+      }
+    }
+
     if (routePoints.length > 0) {
-      polyline.setLatLngs(routePoints);
-
       const now = Date.now();
-      const grew = routePoints.length > lastPointCountRef.current;
-      lastPointCountRef.current = routePoints.length;
+      const grew = sync.appendedCount > 0;
 
-      if (routePoints.length >= 2) {
+      if (routePoints.length >= 2 && boundsRef.current) {
         // Durante o rastreamento ao vivo, refazer o enquadramento a cada ponto
-        // causa tremulação — limita a uma vez a cada 2,5 s.
+        // causa tremulação — limita a uma vez a cada 2,5 s. Os limites são
+        // incrementais: a rota inteira não é reprocessada para enquadrar um fix.
         if (!grew || now - lastFitRef.current > FIT_THROTTLE_MS) {
-          map.fitBounds(L.latLngBounds(routePoints), {
+          map.fitBounds(boundsRef.current, {
             padding: [20, 20],
             maxZoom: 17,
             animate: true,
