@@ -171,3 +171,48 @@ Benchmark reproduzível: `node scripts/benchmark-route-polyline.mjs`. Ele compar
 - Restam 4 moderate dev-only em `glob`/`minimatch` via `workbox-build`; não aplicar `npm audit fix --force`, porque ele rebaixa `vite-plugin-pwa` para 1.1.0 com quebra. Aguardar release compatível do Workbox/plugin.
 - GPS, Bluetooth e instalabilidade real em Android/iOS exigem dispositivo físico; esta fase validou build, testes e assets, não hardware.
 - CSP estrita e `inert`/focus-trap continuam como endurecimento recomendado, mas exigem validação visual/E2E mais ampla.
+
+---
+
+# AUDIT RUNOVA — Fase 5 (correção de GPS parado, CSP e modais)
+
+Data: 2026-12-05. Esta fase responde ao bug crítico observado em uso real: mesmo parado o app contabilizava deslocamento, e tempo/deslocamento não batiam.
+
+## O que mudou
+
+1. **Filtro estrutural de GPS.** `processGpsUpdate` deixou de tratar cada fix ruidoso como deslocamento. Agora uma janela curta de fixes passa por mediana e regressão de movimento; deslocamento só entra quando há evidência sustentada e plausível. Ruído estacionário apenas reancora a posição, sem somar distância.
+2. **Tempo em movimento alinhado à distância.** `tickGpsRun` não adiciona tempo em movimento isoladamente. Distância e tempo nascem do mesmo segmento aceito; ao parar, a cauda real ainda não confirmada é fechada sem incorporar a pausa.
+3. **Reancoragem após parada/perda de sinal.** O primeiro fix após parada longa ou perda de sinal reancora a posição e nunca vira distância retroativa.
+4. **CSP de produção endurecida.** `script-src` passou a `'self'`; o build de produção não contém scripts inline e continuou funcionando.
+5. **Isolamento real de modais.** Modais agora usam pilha, `inert`/`aria-hidden` no fundo, foco contido, restauração de foco e bloqueio de scroll com contagem de referência. Escape fecha apenas o modal superior, inclusive com modais aninhados.
+
+## Antes vs. depois
+
+|| Métrica | Antes | Depois |
+|---|---:|---:|
+| Jitter estacionário simulado por 900 s (`speed=null`) | 5,0006 km fantasmas | 0 km |
+| Pausa GPS seguida de retomada | pausa entrava retroativamente no tempo em movimento | pausa excluída; distância/tempo no mesmo segmento |
+| Testes | 290 pass / 15 arquivos | 297 pass / 16 arquivos |
+| CSP `script-src` | `'unsafe-inline'` permitido | somente `'self'` |
+| Modal aninhado | Escape/render simultâneo podiam deixar fundo inerte | pilha + refcount restauram corretamente |
+| `npm audit --omit=dev` | 15 (1 critical, 7 high) na baseline original | 0 |
+| Build Vite | 2,89 s na baseline original | 2,60 s |
+| Precache PWA | 550,35 KiB na baseline original | 605,96 KiB |
+| `dist` total | 590.812 bytes na baseline original | 647.960 bytes |
+
+## Verificação executada
+
+|| Comando/verificação | Resultado |
+|---|---|
+| `npm run verify` | PASS — typecheck, lint, testes e build |
+| `npm test` | PASS — 297/297 em 16 arquivos |
+| `npm run build:only` | PASS — 1525 módulos; build em 2,60 s |
+| E2E produção Windows/Chrome | PASS — CSP sem erro, console vazio, service worker ativo, corrida Demo pausa/retoma/finaliza |
+| E2E modais | PASS — fundo inerte, Escape fecha só o topo, foco retorna, desmontagem simultânea restaura página |
+| E2E GPS estacionário emulado | PASS — 21 fixes com jitter, precisão 10 m e `speed:null`: `0,00 km` e `00:00` em movimento; resumo final `0,00 km`, total `00:42` |
+
+## Pontos de atenção residuais
+
+- A validação estacionária foi feita com geolocalização controlada injetada no navegador; não substitui teste físico.
+- Validar em celular real: ficar parado 30–60 s, caminhar/correr, pausar/retomar ao ar livre e, opcionalmente, Bluetooth/FC.
+- Restam 4 moderate dev-only em `glob`/`minimatch` via `workbox-build`; não aplicar `--force` porque rebaixaria `vite-plugin-pwa` para versão incompatível.
