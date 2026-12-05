@@ -12,7 +12,7 @@ import {
 } from './physioEstimation';
 import { estimateGradeEffort } from './elevationService';
 import { getSettings } from './storageService';
-import type { HeartRateSample, RoutePoint, RunMode, RunState, Split } from '../types/domain';
+import type { GpsFixSample, HeartRateSample, RoutePoint, RunMode, RunState, Split } from '../types/domain';
 
 const MAX_LIVE_ROUTE_POINTS = 3000;
 
@@ -21,16 +21,19 @@ export const MAX_GPS_ACCURACY_M = 50;
 /** Só fixes com esta precisão (ou melhor) podem mover a distância. */
 export const GPS_ACCURACY_FOR_DISTANCE_M = 25;
 /** Deslocamento mínimo absoluto; o efetivo escala com a precisão do fix. */
-const MIN_GPS_MOVE_M = 8;
+const MIN_GPS_MOVE_M = 15;
 /** Fixes iniciais usados apenas para ancorar a posição (aquecimento do GPS). */
 const GPS_WARMUP_FIXES = 2;
 /** Abaixo desta velocidade o usuário está parado — jitter, não deslocamento. */
 const MIN_GPS_SPEED_KMH = 2;
-const MAX_PLAUSIBLE_SPEED_KMH = 45;
+const MAX_PLAUSIBLE_SPEED_KMH = 30;
 /** Sem movimento aceito por este tempo, a sessão entra em estado "parado". */
 const STATIONARY_AFTER_S = 15;
 /** Precisão assumida quando o dispositivo não informa nenhuma. */
 const ASSUMED_ACCURACY_M = 20;
+const GPS_WINDOW_SIZE = 5;
+const MIN_WINDOW_FIXES = 3;
+const MIN_WINDOW_SPAN_S = 2;
 
 /**
  * Limites de confiabilidade para ritmo/velocidade médios.
@@ -154,6 +157,70 @@ function secondsSinceMovement(lastMovementTs: number | null, nowMs: number): num
   return Math.max(0, (nowMs - lastMovementTs) / 1000);
 }
 
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
+}
+
+function medianGpsFix(fixes: GpsFixSample[]): GpsFixSample {
+  return {
+    lat: median(fixes.map((fix) => fix.lat)),
+    lon: median(fixes.map((fix) => fix.lon)),
+    timestamp: median(fixes.map((fix) => fix.timestamp)),
+  };
+}
+
+function localOffsetMeters(
+  origin: { lat: number; lon: number },
+  latitude: number,
+  longitude: number
+): { x: number; y: number } {
+  const meanLatRad = ((origin.lat + latitude) / 2) * (Math.PI / 180);
+  return {
+    x: (longitude - origin.lon) * 111320 * Math.cos(meanLatRad),
+    y: (latitude - origin.lat) * 110540,
+  };
+}
+
+/**
+ * Regressão da projeção dos fixes na direção atual. Ruído de GPS oscila em
+ * torno de zero; deslocamento real produz inclinação positiva sustentada.
+ */
+function positionalSlopeMps(
+  anchor: { lat: number; lon: number },
+  fixes: GpsFixSample[],
+  target: GpsFixSample
+): number {
+  if (fixes.length < MIN_WINDOW_FIXES) return 0;
+  const spanSeconds = (fixes[fixes.length - 1].timestamp - fixes[0].timestamp) / 1000;
+  if (spanSeconds < MIN_WINDOW_SPAN_S) return 0;
+
+  const targetOffset = localOffsetMeters(anchor, target.lat, target.lon);
+  const length = Math.hypot(targetOffset.x, targetOffset.y);
+  if (length < 1) return 0;
+  const ux = targetOffset.x / length;
+  const uy = targetOffset.y / length;
+  const t0 = fixes[0].timestamp;
+
+  const points = fixes.map((fix) => {
+    const offset = localOffsetMeters(anchor, fix.lat, fix.lon);
+    return {
+      t: (fix.timestamp - t0) / 1000,
+      projection: offset.x * ux + offset.y * uy,
+    };
+  });
+  const meanT = points.reduce((sum, point) => sum + point.t, 0) / points.length;
+  const meanProjection = points.reduce((sum, point) => sum + point.projection, 0) / points.length;
+  let numerator = 0;
+  let denominator = 0;
+  for (const point of points) {
+    numerator += (point.t - meanT) * (point.projection - meanProjection);
+    denominator += (point.t - meanT) ** 2;
+  }
+  return denominator > 0 ? numerator / denominator : 0;
+}
+
 export function createInitialRunState(
   targetDistanceKm = 2.1,
   targetDurationMinutes = 12,
@@ -205,6 +272,8 @@ export function createInitialRunState(
     heartRateHistory: [],
     bluetoothHrConnected: false,
     lastGpsTimestamp: null,
+    gpsPositionWindow: [],
+    gpsReanchorPending: false,
     elevationGainM: 0,
     lastElevationM: null,
     startedAt: null,
@@ -313,7 +382,13 @@ export function tickGpsRun(state: RunState, deltaSeconds = 1, nowMs = Date.now()
   const newDistanceKm = state.currentDistanceKm;
 
   const isStationary = secondsSinceMovement(state.lastMovementTs, nowMs) > STATIONARY_AFTER_S;
-  const newMovingSeconds = state.movingSeconds + (isStationary ? 0 : delta);
+  // O tempo em movimento é contabilizado nos segmentos de deslocamento aceitos
+  // pelo processGpsUpdate. Somar tempo aqui desalinhava ritmo/distância e
+  // incluía até 15 s de parada após cada movimento.
+  const newMovingSeconds = state.movingSeconds;
+  const becameStationary = !state.isStationary && isStationary;
+  const gpsReanchorPending =
+    state.gpsReanchorPending === true || (becameStationary && state.lastMovementTs != null);
 
   const speedKmh = isStationary ? 0 : state.speedKmh;
   const currentPaceMinKm = isStationary ? 0 : state.currentPaceMinKm;
@@ -350,6 +425,7 @@ export function tickGpsRun(state: RunState, deltaSeconds = 1, nowMs = Date.now()
     heartRateBpm,
     cadenceSpm: estimateCadence(speedKmh),
     isStationary,
+    gpsReanchorPending,
     heartRateHistory: appendHeartRateSample(state.heartRateHistory, newElapsed, heartRateBpm),
     splits: newSplits,
     lastKmMarked,
@@ -360,16 +436,19 @@ export function tickGpsRun(state: RunState, deltaSeconds = 1, nowMs = Date.now()
 /**
  * Integra um fix de GPS na corrida.
  *
- * Filtros em camadas — nesta ordem — para que estar parado nunca gere distância:
- *   1. precisão pior que MAX_GPS_ACCURACY_M: só atualiza o indicador de sinal;
- *   2. precisão pior que GPS_ACCURACY_FOR_DISTANCE_M: não move a âncora;
- *   3. os primeiros fixes apenas ancoram a posição (aquecimento do GPS);
- *   4. deslocamento precisa superar max(8 m, 60 % da precisão do fix);
- *   5. a velocidade (Doppler do aparelho, quando disponível, ou derivada das
- *      posições) precisa ficar entre MIN_GPS_SPEED_KMH e MAX_PLAUSIBLE_SPEED_KMH.
+ * Filtros em camadas para que estar parado nunca gere distância:
+ *   1. precisão pior que 50 m só atualiza o indicador de sinal;
+ *   2. precisão pior que 25 m não entra na janela de distância;
+ *   3. os primeiros fixes apenas ancoram a posição;
+ *   4. uma mediana dos últimos fixes remove saltos isolados;
+ *   5. a regressão dessa janela precisa indicar movimento sustentado na mesma
+ *      direção — jitter oscila em torno de zero e não passa;
+ *   6. o deslocamento precisa vencer um portão proporcional à precisão;
+ *   7. o Doppler do aparelho, quando existe, pode vetar mas nunca substitui a
+ *      evidência positional.
  *
- * `speedMps` é `position.coords.speed` — a medida Doppler do aparelho, muito
- * mais confiável que a diferença entre coordenadas para detectar parada.
+ * O tempo em movimento é somado somente no segmento aceito. Assim distância,
+ * ritmo médio e calorias usam exatamente o mesmo intervalo de deslocamento.
  */
 export function processGpsUpdate(
   state: RunState | null,
@@ -392,6 +471,7 @@ export function processGpsUpdate(
       gpsDegraded: true,
       gpsErrorCode: null,
       gpsErrorMessage: `Precisão baixa (±${Math.round(accuracy)} m). Vá para área aberta.`,
+      gpsPositionWindow: [],
     };
   }
 
@@ -399,59 +479,129 @@ export function processGpsUpdate(
   const acc =
     accuracy != null && Number.isFinite(accuracy) && accuracy > 0 ? accuracy : ASSUMED_ACCURACY_M;
   const usableForDistance = acc <= GPS_ACCURACY_FOR_DISTANCE_M;
-  const fixCount = state.gpsFixCount + 1;
+  const fixCount = usableForDistance ? state.gpsFixCount + 1 : state.gpsFixCount;
+
+  const rawFix: GpsFixSample = { lat: latitude, lon: longitude, timestamp: nowTs };
+  const windowBeforeAnchor = usableForDistance
+    ? [...(state.gpsPositionWindow || []), rawFix].slice(-GPS_WINDOW_SIZE)
+    : [];
+  const filteredFix =
+    windowBeforeAnchor.length > 0 ? medianGpsFix(windowBeforeAnchor) : rawFix;
 
   const deltaSec =
-    state.lastGpsTimestamp != null ? (nowTs - state.lastGpsTimestamp) / 1000 : 0;
+    state.lastGpsTimestamp != null ? (filteredFix.timestamp - state.lastGpsTimestamp) / 1000 : 0;
   const movedM = state.lastPosition
-    ? calculateHaversineDistance(state.lastPosition.lat, state.lastPosition.lon, latitude, longitude) *
-      1000
+    ? calculateHaversineDistance(
+        state.lastPosition.lat,
+        state.lastPosition.lon,
+        filteredFix.lat,
+        filteredFix.lon
+      ) * 1000
     : 0;
 
-  // O portão de ruído cresce com a incerteza do fix: com ±20 m, saltos de
-  // 12 m são indistinguíveis de estar parado.
-  const moveGateM = Math.max(MIN_GPS_MOVE_M, acc * 0.6);
+  // O portão cresce com a incerteza do fix. A mediana já removeu picos
+  // isolados; este portão descarta o deslocamento ainda indistinguível de ruído.
+  const moveGateM = Math.max(MIN_GPS_MOVE_M, acc * 0.8);
+  const noiseFloorM = Math.max(4, acc * 0.35);
   const derivedKmh = deltaSec > 0 && movedM > 0 ? movedM / 1000 / (deltaSec / 3600) : 0;
   const dopplerKmh =
     speedMps != null && Number.isFinite(speedMps) && speedMps >= 0 ? speedMps * 3.6 : null;
+  const slopeKmh = state.lastPosition
+    ? positionalSlopeMps(state.lastPosition, windowBeforeAnchor, filteredFix) * 3.6
+    : 0;
 
   const warmedUp = fixCount > GPS_WARMUP_FIXES && state.lastPosition != null;
+  const dopplerMoving = dopplerKmh != null && dopplerKmh >= MIN_GPS_SPEED_KMH;
   const dopplerSaysMoving = dopplerKmh == null || dopplerKmh >= MIN_GPS_SPEED_KMH;
-  const accepted =
+  const positionalEvidence =
+    windowBeforeAnchor.length >= MIN_WINDOW_FIXES &&
+    slopeKmh >= MIN_GPS_SPEED_KMH &&
+    slopeKmh <= MAX_PLAUSIBLE_SPEED_KMH;
+  const mustReanchor = state.gpsReanchorPending === true;
+
+  const movementAccepted =
     usableForDistance &&
     warmedUp &&
+    !mustReanchor &&
     movedM >= moveGateM &&
-    derivedKmh >= MIN_GPS_SPEED_KMH &&
     derivedKmh <= MAX_PLAUSIBLE_SPEED_KMH &&
+    positionalEvidence &&
     dopplerSaysMoving;
+  // Ao parar, a mediana ainda pode estar carregando os últimos metros reais.
+  // Se havia evidência recente de movimento, fechamos esse segmento na transição
+  // para estacionário; sem isso a cauda filtrada seria contada depois como se
+  // a pausa inteira tivesse sido percorrida.
+  const closingPendingMovement =
+    !movementAccepted &&
+    mustReanchor &&
+    movedM >= moveGateM &&
+    state.lastMovementTs != null;
+  const accepted = movementAccepted || closingPendingMovement;
 
   const addedKm = accepted ? movedM / 1000 : 0;
   const newDistanceKm = state.currentDistanceKm + addedKm;
 
-  // Movimento real também é confirmado pelo Doppler antes de o deslocamento
-  // acumulado vencer o portão — evita marcar "parado" quem corre devagar.
-  const dopplerMoving = dopplerKmh != null && dopplerKmh >= MIN_GPS_SPEED_KMH;
-  const lastMovementTs = accepted || dopplerMoving ? nowTs : state.lastMovementTs;
-  const isStationary = secondsSinceMovement(lastMovementTs, nowTs) > STATIONARY_AFTER_S;
+  // Enquanto tudo indica ruído estacionário, a âncora acompanha a posição
+  // filtrada sem somar distância. Isso impede que o tempo parado entre no
+  // denominador/intervalo do próximo segmento de movimento.
+  const stationaryNoiseReanchor =
+    state.isStationary &&
+    state.lastMovementTs != null &&
+    movedM < moveGateM &&
+    slopeKmh < MIN_GPS_SPEED_KMH;
+  const canSilentlyReanchor =
+    usableForDistance &&
+    state.lastPosition != null &&
+    !accepted &&
+    !dopplerMoving &&
+    slopeKmh < MIN_GPS_SPEED_KMH &&
+    (movedM < noiseFloorM || stationaryNoiseReanchor);
 
-  // A âncora só avança em fixes confiáveis; senão o ruído viraria deslocamento.
-  const anchorMoves = usableForDistance && (accepted || state.lastPosition == null || !warmedUp);
-  const lastPosition = anchorMoves ? { lat: latitude, lon: longitude } : state.lastPosition;
+  const warmupAnchoring = usableForDistance && (state.lastPosition == null || !warmedUp);
+  const anchorMoves =
+    usableForDistance && (accepted || warmupAnchoring || mustReanchor || canSilentlyReanchor);
+  // No fechamento de cauda o ponto filtrado ainda está atrasado; a âncora
+  // futura precisa ser o fix atual (já parado), não a mediana defasada.
+  const anchorFix = closingPendingMovement ? rawFix : filteredFix;
+  const lastPosition = anchorMoves
+    ? { lat: anchorFix.lat, lon: anchorFix.lon }
+    : state.lastPosition;
+  const anchorTimestamp = anchorMoves ? anchorFix.timestamp : state.lastGpsTimestamp;
+  // Ao reancorar ruído estacionário precisamos manter o histórico curto;
+  // sem ele a regressão nunca acumula evidência suficiente e a âncora passa
+  // a "perseguir" quem começou a correr. Ao aceitar movimento ou reancorar
+  // após uma parada, descartamos o trecho anterior para não medir para trás.
+  const gpsPositionWindow = accepted || mustReanchor
+    ? windowBeforeAnchor.filter((fix) => fix.timestamp >= filteredFix.timestamp)
+    : windowBeforeAnchor;
+
+  // Depois de uma parada/perda de sinal, o primeiro fix bom só reancora. Isso
+  // descarta o intervalo desconhecido em vez de transformar pausa em distância
+  // ou em tempo de movimento retroativo.
+  const gpsReanchorPending = state.gpsReanchorPending === true ? !anchorMoves : false;
+
+  // Evidência positional ou Doppler evita falso "parado" enquanto o
+  // deslocamento ainda está acumulando para vencer o portão. O fechamento de
+  // cauda ao parar não renova este timestamp — ele representa movimento atual.
+  const positionalMovementNow = positionalEvidence && movedM >= moveGateM;
+  const lastMovementTs =
+    movementAccepted || dopplerMoving || positionalMovementNow ? nowTs : state.lastMovementTs;
+  const isStationary = secondsSinceMovement(lastMovementTs, nowTs) > STATIONARY_AFTER_S;
 
   // A rota registra apenas deslocamentos aceitos (e o ponto de partida),
   // mantendo o traçado do mapa livre do zigue-zague de jitter.
   const isFirstPoint = state.routePoints.length === 0 && anchorMoves;
   const newRoutePoints =
     accepted || isFirstPoint
-      ? capRoutePoints([...state.routePoints, [latitude, longitude] as RoutePoint])
+      ? capRoutePoints([...state.routePoints, [filteredFix.lat, filteredFix.lon] as RoutePoint])
       : state.routePoints;
 
   let speedKmh = isStationary ? 0 : state.speedKmh;
   let currentPaceMinKm = isStationary ? 0 : state.currentPaceMinKm;
   let newRollingPaces = state.rollingPaces;
 
-  if (accepted) {
-    speedKmh = dopplerKmh != null && dopplerKmh > 0 ? dopplerKmh : derivedKmh;
+  if (movementAccepted) {
+    speedKmh = dopplerKmh != null && dopplerKmh > 0 ? dopplerKmh : slopeKmh;
     const instantPace = calculateInstantPaceFromSpeed(speedKmh);
     newRollingPaces = pushRollingPace(state.rollingPaces, instantPace);
     currentPaceMinKm =
@@ -460,8 +610,16 @@ export function processGpsUpdate(
         : instantPace;
   }
 
-  // O timer (tickGpsRun) é o dono do tempo — não contar duas vezes aqui.
-  const movingSeconds = state.movingSeconds;
+  // Distância e tempo em movimento nascem do mesmo segmento aceito. Sem isso,
+  // a distância acumulada durante a janela de confirmação aparecia sem o tempo
+  // correspondente (ou a parada aparecia no tempo), gerando ritmo inconsistente.
+  const segmentEndTs = closingPendingMovement
+    ? Math.min(filteredFix.timestamp, state.lastMovementTs ?? filteredFix.timestamp)
+    : filteredFix.timestamp;
+  const segmentSeconds = accepted
+    ? Math.max(0, (segmentEndTs - (state.lastGpsTimestamp ?? segmentEndTs)) / 1000)
+    : 0;
+  const movingSeconds = state.movingSeconds + segmentSeconds;
   const avgPace = calculatePace(newDistanceKm, movingSeconds);
   const gradeFactor = estimateGradeEffort(newDistanceKm, state.elevationGainM);
   const calories = calculateCalories(newDistanceKm, movingSeconds, profile.weightKg, gradeFactor);
@@ -498,15 +656,15 @@ export function processGpsUpdate(
     gpsFixCount: fixCount,
     isStationary,
     lastMovementTs,
+    gpsReanchorPending,
     heartRateBpm,
     cadenceSpm: estimateCadence(speedKmh),
     heartRateHistory: appendHeartRateSample(state.heartRateHistory, state.elapsedSeconds, heartRateBpm),
     lastPosition,
-    // O timestamp acompanha a âncora: se o fix não a moveu, o intervalo
-    // continua contando desde o último ponto aceito — do contrário a
-    // velocidade instantânea explodiria (8 m acumulados / 1 s).
-    lastGpsTimestamp: anchorMoves ? nowTs : state.lastGpsTimestamp,
+    lastGpsTimestamp: anchorTimestamp,
+    gpsPositionWindow,
     routePoints: newRoutePoints,
+    movingSeconds,
     splits: newSplits,
     lastKmMarked,
     rollingPaces: newRollingPaces,

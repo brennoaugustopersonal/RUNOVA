@@ -29,6 +29,12 @@ export interface GeoPosition {
   lon: number;
 }
 
+export interface GpsFixSample {
+  lat: number;
+  lon: number;
+  timestamp: number;
+}
+
 export interface RunState {
   targetDistanceKm: number;
   targetDurationSeconds: number;
@@ -73,6 +79,10 @@ export interface RunState {
   heartRateHistory: HeartRateSample[];
   bluetoothHrConnected: boolean;
   lastGpsTimestamp: number | null;
+  /** Janela curta de fixes crus usada para mediana/regressão de movimento. */
+  gpsPositionWindow?: GpsFixSample[];
+  /** Após parada/perda de sinal, o próximo fix só reancora — nunca vira distância retroativa. */
+  gpsReanchorPending?: boolean;
   elevationGainM: number;
   lastElevationM: number | null;
   startedAt: number | null;

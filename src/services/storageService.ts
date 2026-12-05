@@ -275,6 +275,8 @@ export function loadActiveRunSnapshot(): ActiveRunSnapshot | null {
         isStationary: state.isStationary ?? true,
         gpsFixCount: Number.isFinite(state.gpsFixCount) ? state.gpsFixCount : 0,
         lastMovementTs: state.lastMovementTs ?? null,
+        gpsPositionWindow: Array.isArray(state.gpsPositionWindow) ? state.gpsPositionWindow : [],
+        gpsReanchorPending: state.gpsReanchorPending === true,
         pausedAccumMs: Number.isFinite(state.pausedAccumMs) ? state.pausedAccumMs : 0,
         pausedAtMs: state.pausedAtMs ?? null,
       },

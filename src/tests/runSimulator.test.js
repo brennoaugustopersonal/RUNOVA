@@ -316,6 +316,7 @@ function movingGpsState(overrides = {}) {
     lastMovementTs: now,
     lastGpsTimestamp: now,
     gpsFixCount: 5,
+    isStationary: false,
     ...overrides,
   };
 }
@@ -389,16 +390,43 @@ describe('tickGpsRun', () => {
     });
     const stillMoving = tickGpsRun(state, 1, start + 5000);
     expect(stillMoving.isStationary).toBe(false);
-    expect(stillMoving.movingSeconds).toBe(301);
+    // O relógio não inventa tempo: ele é somado apenas quando um segmento
+    // de deslocamento é aceito em processGpsUpdate.
+    expect(stillMoving.movingSeconds).toBe(300);
 
     const stopped = tickGpsRun(state, 1, start + 20000);
     expect(stopped.isStationary).toBe(true);
     expect(stopped.movingSeconds).toBe(300);
     expect(stopped.speedKmh).toBe(0);
+    expect(stopped.gpsReanchorPending).toBe(true);
   });
 });
 
 describe('processGpsUpdate', () => {
+  /** Alimenta uma sequência realista de movimento; um salto isolado não é evidência suficiente. */
+  function feedMovement(state, {
+    startLat = -23.587,
+    startLon = -46.657,
+    steps = 12,
+    startTs = 1000,
+    stepLat = 0.000027,
+    accuracy = 8,
+    speed = 3,
+  } = {}) {
+    let current = state;
+    for (let i = 0; i < steps; i++) {
+      current = processGpsUpdate(
+        current,
+        startLat + i * stepLat,
+        startLon,
+        accuracy,
+        startTs + i * 1000,
+        speed
+      ) ?? current;
+    }
+    return current;
+  }
+
   /** Corrida por GPS já aquecida, ancorada e com um fix anterior. */
   function anchoredGpsState(overrides = {}) {
     return {
@@ -417,26 +445,26 @@ describe('processGpsUpdate', () => {
     expect(result).toBeNull();
   });
 
-  it('atualiza distância com Haversine a partir de lastPosition', () => {
-    const result = processGpsUpdate(anchoredGpsState(), -23.586, -46.657, 8, 60000);
+  it('atualiza distância com Haversine após movimento sustentado', () => {
+    const result = feedMovement(anchoredGpsState());
     expect(result.currentDistanceKm).toBeGreaterThan(0);
-    expect(result.routePoints.length).toBe(1);
+    expect(result.routePoints.length).toBeGreaterThanOrEqual(1);
   });
 
-  it('atualiza currentPaceMinKm baseado no delta GPS', () => {
+  it('atualiza currentPaceMinKm baseado em deslocamento sustentado', () => {
     const state = anchoredGpsState({ elapsedSeconds: 100, currentPaceMinKm: 6.0 });
-    const result = processGpsUpdate(state, -23.586, -46.657, 8, 60000);
+    const result = feedMovement(state);
     expect(result.currentPaceMinKm).toBeGreaterThan(0);
   });
 
-  it('filtra pulos de distância por velocidade > 45 km/h', () => {
+  it('filtra pulos de distância implausíveis ou sem movimento sustentado', () => {
     const result = processGpsUpdate(anchoredGpsState(), -22.0, -46.0, 10, 1000);
     expect(result.currentDistanceKm).toBe(0);
   });
 
   it('marca status completed ao atingir targetDistanceKm', () => {
     const state = anchoredGpsState({ targetDistanceKm: 0.5, currentDistanceKm: 0.49 });
-    const result = processGpsUpdate(state, -23.58655, -46.657, 8, 60000);
+    const result = feedMovement(state, { steps: 14 });
     expect(result.status).toBe('completed');
     expect(result.progressPercent).toBe(100);
   });
@@ -453,7 +481,7 @@ describe('processGpsUpdate', () => {
       elapsedSeconds: 320,
       movingSeconds: 320,
     });
-    const result = processGpsUpdate(state, -23.58655, -46.657, 8, 60000);
+    const result = feedMovement(state, { steps: 30 });
     expect(result.splits.length).toBeGreaterThanOrEqual(1);
     expect(result.splits[0].km).toBe(1);
   });
@@ -498,6 +526,35 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
     expect(state.routePoints.length).toBeLessThanOrEqual(1);
   });
 
+  it('não depende do Doppler para vetar jitter: sem speed também fica zerado parado', () => {
+    const baseLat = -5.5264;
+    const baseLon = -47.4917;
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    for (let i = 0; i < 900; i++) {
+      const jitterLat = Math.sin(i * 1.7) * 0.0001;
+      const jitterLon = Math.cos(i * 2.3) * 0.0001;
+      const updated = processGpsUpdate(
+        state,
+        baseLat + jitterLat,
+        baseLon + jitterLon,
+        12,
+        i * 1000,
+        null // muitos aparelhos/navegadores não preenchem coords.speed parado
+      );
+      state = updated ?? state;
+      state = tickGpsRun(state, 1, i * 1000);
+    }
+
+    expect(state.currentDistanceKm).toBe(0);
+    expect(state.movingSeconds).toBe(0);
+    expect(state.routePoints.length).toBeLessThanOrEqual(1);
+  });
+
   it('acumula distância normalmente quando há corrida de verdade', () => {
     let state = {
       ...createInitialRunState(5, 30, 'gps'),
@@ -513,7 +570,7 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
         -47.4917,
         8,
         i * 1000,
-        3
+        null // evidência positional precisa bastar quando coords.speed é null
       );
       state = updated ?? state;
       state = tickGpsRun(state, 1, i * 1000);
@@ -529,9 +586,50 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
     expect(state.calories).toBeGreaterThan(0);
   });
 
+  it('ao parar e retomar, distância e tempo em movimento continuam alinhados', () => {
+    const baseLat = -5.5264;
+    const baseLon = -47.4917;
+    const stepLat = 0.000027; // ~3 m por segundo rumo ao norte
+    const latAt = (index) => baseLat + index * stepLat;
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    const feed = (index, latitude, speed) => {
+      const updated = processGpsUpdate(state, latitude, baseLon, 8, index * 1000, speed);
+      state = updated ?? state;
+      state = tickGpsRun(state, 1, index * 1000);
+    };
+
+    // 60 s correndo.
+    for (let i = 0; i < 60; i++) feed(i, latAt(i), null);
+    expect(state.currentDistanceKm).toBeGreaterThan(0);
+
+    // 60 s parado no mesmo ponto.
+    for (let i = 60; i < 120; i++) feed(i, latAt(59), 0);
+    const distanceAtStopEnd = state.currentDistanceKm;
+    const movingAtStopEnd = state.movingSeconds;
+
+    // Retoma exatamente de onde parou. O primeiro fix só reancora; a pausa
+    // não pode entrar retroativamente no tempo em movimento.
+    for (let i = 120; i < 160; i++) feed(i, latAt(i - 60), null);
+
+    const addedMeters = (state.currentDistanceKm - distanceAtStopEnd) * 1000;
+    const addedMovingSeconds = state.movingSeconds - movingAtStopEnd;
+
+    expect(addedMovingSeconds).toBeGreaterThan(10);
+    expect(addedMeters / addedMovingSeconds).toBeGreaterThan(2);
+    expect(addedMeters / addedMovingSeconds).toBeLessThan(4);
+    expect(state.elapsedSeconds).toBe(160);
+    expect(state.movingSeconds).toBeLessThan(110);
+  });
+
   it('mede a velocidade desde a âncora, não desde o último fix descartado', () => {
     // Corredor a 10 km/h com fixes a cada segundo: cada passo (2,8 m) fica
-    // abaixo do portão de ruído e só o terceiro fix é aceito.
+    // abaixo do portão; a distância é aceita quando o deslocamento sustentado
+    // acumula na janela, sem usar o último fix descartado como âncora.
     let state = {
       ...createInitialRunState(5, 30, 'gps'),
       status: 'running',
@@ -540,7 +638,7 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
       gpsFixCount: 5,
     };
 
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= 12; i++) {
       state = processGpsUpdate(state, -5.5264 + i * 0.000025, -47.4917, 6, i * 1000);
     }
 
@@ -593,7 +691,10 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
       lastGpsTimestamp: 0,
       gpsFixCount: 5,
     };
-    const result = processGpsUpdate(state, -23.586, -46.657, 8, 60000);
+    let result = state;
+    for (let i = 1; i <= 12; i++) {
+      result = processGpsUpdate(result, -23.587 + i * 0.000027, -46.657, 8, i * 1000, 3) ?? result;
+    }
     expect(result.currentDistanceKm).toBeGreaterThan(0.5);
     expect(result.status).toBe('completed');
   });

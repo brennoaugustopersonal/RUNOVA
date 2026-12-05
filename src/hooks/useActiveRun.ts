@@ -33,6 +33,8 @@ function resetGpsTracking(state: RunState): RunState {
     lastGpsTimestamp: null,
     lastMovementTs: null,
     gpsFixCount: 0,
+    gpsPositionWindow: [],
+    gpsReanchorPending: false,
     isStationary: true,
     speedKmh: 0,
     currentPaceMinKm: 0,
