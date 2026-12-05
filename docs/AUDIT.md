@@ -216,3 +216,54 @@ Data: 2026-12-05. Esta fase responde ao bug crítico observado em uso real: mesm
 - A validação estacionária foi feita com geolocalização controlada injetada no navegador; não substitui teste físico.
 - Validar em celular real: ficar parado 30–60 s, caminhar/correr, pausar/retomar ao ar livre e, opcionalmente, Bluetooth/FC.
 - Restam 4 moderate dev-only em `glob`/`minimatch` via `workbox-build`; não aplicar `--force` porque rebaixaria `vite-plugin-pwa` para versão incompatível.
+
+---
+
+# AUDIT RUNOVA — Fase 6 (mobile/iPhone 11 e LCP)
+
+Data: 2026-12-05. Escopo: auditoria visual mobile em viewport de iPhone 11 (`414×896` lógico) e teste controlado de LCP inspirado no fluxo Modern Web Guidance/Chrome DevTools, antes de qualquer deploy.
+
+## O que mudou
+
+1. **App shell estático no HTML.** A primeira pintura útil passou a existir antes do download/execução do bundle React: marca, título e skeleton do painel principal aparecem imediatamente.
+2. **CSS crítico incorporado ao HTML de produção.** O CSS principal deixa de exigir uma requisição render-blocking separada; `scripts/inline-critical-css.mjs` transforma o link do build Vite em `<style>` no `dist/index.html`.
+3. **Fonte de marca auto-hospedada e adiada.** Plus Jakarta Sans deixou o Google Fonts, foi incluída com licença OFL e passa a carregar depois da renderização inicial com fallback do sistema, evitando terceiro domínio no caminho crítico.
+4. **Ação principal da corrida fixa e segura no mobile.** Pausar/finalizar ficam sempre visíveis na corrida ativa, com `safe-area-inset` e sem depender de rolagem em telas mais curtas.
+5. **Anel de progresso responsivo por altura.** O anel usa `min(74vw,270px,34dvh)` para não expulsar os cartões de métricas em viewport real de navegador mobile.
+6. **Sliders com área de toque real.** Inputs `range` passaram a ter 32px de área vertical mantendo trilha visual fina.
+
+## Antes vs. depois
+
+Mesmo ambiente controlado: emulação mobile `414×896`, CPU 4x, rede 300 ms RTT/200 KB/s down/93,75 KB/s up, cache desabilitado e service worker ignorado. Mediana de 5 cargas frias.
+
+| Métrica | Antes | Depois |
+|---|---:|---:|
+| LCP móvel | 1.628 ms | 424 ms (**3,8x mais rápido; -74%**) |
+| DOMContentLoaded | 1.268 ms | 1.209 ms |
+| Load | 1.269 ms | 1.210 ms |
+| CLS | 0 | 0 |
+| Recursos na carga inicial | 15 | 14 |
+| Bytes transferidos nos recursos medidos | 118.824 | 139.116 (+20.292, principalmente fonte local adiada) |
+| Bytes decodificados | 342.959 | 332.416 |
+| Overflow horizontal em 414px | não detectado | não detectado |
+| Botões menores que 44px nas telas auditadas | não detectado | não detectado |
+
+Experimentos descartados por não superarem o baseline com clareza: `font-display: optional` (LCP mediano 936 ms vs. 904 ms com shell+css externo) e preload separado do CSS adiado (duplicou transferência e competiu com JavaScript crítico). A versão mantida é shell estático + CSS inline.
+
+## Verificação executada
+
+| Comando/verificação | Resultado |
+|---|---|
+| `npm run verify` | PASS — typecheck, lint, 297/297 testes e build |
+| `npm run benchmark:mobile-lcp` | PASS — mediana LCP 424 ms; relatório em `mobile-lcp.json` |
+| Auditoria visual `414×896` | PASS — home, setup, corrida ativa, pausa, confirmação e settings |
+| Auditoria visual `414×720` | PASS — ações de corrida continuam visíveis sem rolagem |
+| Sliders em settings | PASS visual — polegar alinhado e área de toque ampliada |
+
+Benchmark reproduzível: subir o build com `npm run preview -- --host 127.0.0.1 --port 3000` e executar `npm run benchmark:mobile-lcp` com Chrome/CDP disponível em `localhost:29229` (ou `MOBILE_LCP_CDP_URL`).
+
+## Pontos de atenção residuais
+
+- O CSS original continua presente no precache do service worker mesmo após ser inline no HTML; há duplicação offline pequena (~38 KiB não comprimidos) porque o SW é gerado antes do pós-processamento. Não afeta o LCP medido, mas pode ser eliminado em uma otimização futura do pipeline.
+- Medição usa emulação CDP no Windows/Chrome, não um iPhone 11 físico/Safari. Validar no aparelho real antes/depois do deploy.
+- GPS e Bluetooth continuam exigindo hardware real.

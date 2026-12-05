@@ -25,3 +25,5 @@ yarn-debug.log*
 yarn-error.log*
 .commandcode/
 .slim/deepwork/
+
+mobile-lcp.json

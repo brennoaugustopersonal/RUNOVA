@@ -169,7 +169,7 @@ function ActiveRunViewFn({
 
   return (
     <div className="fixed inset-0 z-50 bg-[#070709] flex flex-col overflow-y-auto select-none animate-fadeIn">
-      <div className="flex flex-col justify-between flex-1 gap-3 p-5 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+      <div className="flex flex-col justify-between flex-1 gap-3 p-5 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-[calc(7.5rem+env(safe-area-inset-bottom))]">
         <div
           className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[360px] h-[360px] max-w-[90vw] bg-gradient-to-tr from-[#ff6d2e]/20 via-[#ffb800]/15 to-transparent rounded-full blur-[95px] pointer-events-none"
           aria-hidden="true"
@@ -298,7 +298,7 @@ function ActiveRunViewFn({
             {noMovementYet && !awaitingGpsFix && (
               <p className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-300 leading-relaxed">
                 Nenhum deslocamento válido ainda
-                {gpsAccuracy != null ? ` (precisão atual ±${gpsAccuracy} m)` : ''}. Caminhe/correr
+                {gpsAccuracy != null ? ` (precisão atual ±${gpsAccuracy} m)` : ''}. Caminhe ou corra
                 ao ar livre — indoor o GPS não mede distância de propósito, para não inventar
                 metros.
               </p>
@@ -329,7 +329,7 @@ function ActiveRunViewFn({
               </p>
             </div>
           ) : (
-            <div className="relative w-[min(74vw,270px)] aspect-square flex items-center justify-center">
+            <div className="relative w-[min(74vw,270px,34dvh)] aspect-square flex items-center justify-center">
               <svg className="w-full h-full -rotate-90" viewBox="0 0 260 260" aria-hidden="true">
                 <defs>
                   <linearGradient id="ringDistGrad" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -507,38 +507,41 @@ function ActiveRunViewFn({
             )}
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={isPaused ? onResume : onPause}
-              className={`flex-1 py-4 rounded-2xl font-black text-sm tracking-wider flex items-center justify-center gap-2 transition-all active:scale-95 ${
-                isPaused
-                  ? 'bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 shadow-glow'
-                  : 'bg-white/10 text-white border border-white/10 hover:bg-white/15'
-              }`}
-            >
-              {isPaused ? (
-                <>
-                  <Play className="w-5 h-5 fill-slate-950" aria-hidden="true" />
-                  CONTINUAR
-                </>
-              ) : (
-                <>
-                  <Pause className="w-5 h-5 fill-white" aria-hidden="true" />
-                  PAUSAR
-                </>
-              )}
-            </button>
+        </div>
+      </div>
 
-            <button
-              type="button"
-              onClick={() => setConfirmFinish(true)}
-              className="w-14 h-14 rounded-2xl bg-red-500/20 border border-red-500/30 hover:bg-red-500/30 text-red-400 flex items-center justify-center active:scale-95 transition-all"
-              aria-label="Concluir e salvar corrida"
-            >
-              <Square className="w-5 h-5 fill-red-400" aria-hidden="true" />
-            </button>
-          </div>
+      <div className="fixed bottom-0 left-0 right-0 z-20 px-5 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-gradient-to-t from-[#070709] via-[#070709]/95 to-transparent">
+        <div className="max-w-md mx-auto flex items-center gap-3">
+          <button
+            type="button"
+            onClick={isPaused ? onResume : onPause}
+            className={`flex-1 py-4 rounded-2xl font-black text-sm tracking-wider flex items-center justify-center gap-2 transition-all active:scale-95 ${
+              isPaused
+                ? 'bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 shadow-glow'
+                : 'bg-white/10 text-white border border-white/10 hover:bg-white/15'
+            }`}
+          >
+            {isPaused ? (
+              <>
+                <Play className="w-5 h-5 fill-slate-950" aria-hidden="true" />
+                CONTINUAR
+              </>
+            ) : (
+              <>
+                <Pause className="w-5 h-5 fill-white" aria-hidden="true" />
+                PAUSAR
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setConfirmFinish(true)}
+            className="w-14 h-14 rounded-2xl bg-red-500/20 border border-red-500/30 hover:bg-red-500/30 text-red-400 flex items-center justify-center active:scale-95 transition-all"
+            aria-label="Concluir e salvar corrida"
+          >
+            <Square className="w-5 h-5 fill-red-400" aria-hidden="true" />
+          </button>
         </div>
       </div>
 

@@ -5,7 +5,7 @@
 @layer base {
   :root {
     color-scheme: dark;
-    /* Altura real do viewport no mobile (barra de endereço some/aparece) */
+    /* Altura real do viewport no mobile (barra de endereÃ§o some/aparece) */
     --app-height: 100dvh;
   }
 
@@ -30,8 +30,8 @@
 
 }
 
-/* iOS dá zoom automático ao focar inputs com fonte menor que 16px.
-   Precisa vencer as utilities do Tailwind, daí o !important. */
+/* iOS dÃ¡ zoom automÃ¡tico ao focar inputs com fonte menor que 16px.
+   Precisa vencer as utilities do Tailwind, daÃ­ o !important. */
 @media (pointer: coarse) {
   input:not([type='range']):not([type='checkbox']),
   select,
@@ -135,7 +135,7 @@
   border-radius: 4px;
 }
 
-/* ─── Dark Map Tiles (OSM + CSS filter, 100% gratuito) ─── */
+/* â”€â”€â”€ Dark Map Tiles (OSM + CSS filter, 100% gratuito) â”€â”€â”€ */
 .dark-map-container .leaflet-container {
   filter: invert(100%) hue-rotate(180deg) brightness(95%) contrast(90%);
 }
@@ -148,12 +148,13 @@
   color: #94a3b8 !important;
 }
 
-/* ─── Custom Range Sliders (SetupRunModal) ─── */
+/* â”€â”€â”€ Custom Range Sliders (SetupRunModal) â”€â”€â”€ */
 input[type='range'] {
   -webkit-appearance: none;
   appearance: none;
-  height: 8px;
-  background: rgba(30, 30, 45, 0.8);
+  height: 32px;
+  padding: 12px 0;
+  background: linear-gradient(rgba(30, 30, 45, 0.8), rgba(30, 30, 45, 0.8)) center / 100% 8px no-repeat;
   border-radius: 999px;
   outline: none;
   cursor: pointer;
@@ -188,7 +189,7 @@ input[type='range']::-moz-range-thumb {
   box-shadow: 0 0 12px rgba(255, 109, 46, 0.45);
 }
 
-/* ─── Skeleton / Shimmer Loading ─── */
+/* â”€â”€â”€ Skeleton / Shimmer Loading â”€â”€â”€ */
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
@@ -201,7 +202,7 @@ input[type='range']::-moz-range-thumb {
   border-radius: 12px;
 }
 
-/* ─── Modal Entrance (scale + fade) ─── */
+/* â”€â”€â”€ Modal Entrance (scale + fade) â”€â”€â”€ */
 @keyframes modalEnter {
   from {
     opacity: 0;
@@ -217,7 +218,7 @@ input[type='range']::-moz-range-thumb {
   animation: modalEnter 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* ─── Pulse sutil para status ativo ─── */
+/* â”€â”€â”€ Pulse sutil para status ativo â”€â”€â”€ */
 @keyframes pulseSoft {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.6; }
@@ -227,7 +228,7 @@ input[type='range']::-moz-range-thumb {
   animation: pulseSoft 2s ease-in-out infinite;
 }
 
-/* ─── Page / toast transitions ─── */
+/* â”€â”€â”€ Page / toast transitions â”€â”€â”€ */
 @keyframes slideUp {
   from { opacity: 0; transform: translateY(16px); }
   to { opacity: 1; transform: translateY(0); }
@@ -260,7 +261,7 @@ input[type='range']::-moz-range-thumb {
   border-color: rgba(255, 109, 46, 0.18);
 }
 
-/* Alvos de toque mínimos recomendados (WCAG 2.5.5 / iOS HIG) */
+/* Alvos de toque mÃ­nimos recomendados (WCAG 2.5.5 / iOS HIG) */
 @media (pointer: coarse) {
   button,
   [role='button'],
@@ -268,13 +269,13 @@ input[type='range']::-moz-range-thumb {
     min-height: 44px;
   }
 
-  /* Botões que são só ícone precisam também de largura mínima */
+  /* BotÃµes que sÃ£o sÃ³ Ã­cone precisam tambÃ©m de largura mÃ­nima */
   button:not(.min-h-0) {
     min-width: 44px;
   }
 }
 
-/* Sliders: arrasto horizontal não deve disparar a navegação por gesto */
+/* Sliders: arrasto horizontal nÃ£o deve disparar a navegaÃ§Ã£o por gesto */
 input[type='range'] {
   touch-action: none;
 }

@@ -32,26 +32,41 @@
 
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'; manifest-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; img-src 'self' https://*.tile.openstreetmap.org data: blob:; connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com https://ipapi.co https://ipwho.is https://nominatim.openstreetmap.org; media-src 'self'; worker-src 'self' blob:;"
+      content="default-src 'self'; base-uri 'self'; object-src 'none'; form-action 'none'; manifest-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'; img-src 'self' https://*.tile.openstreetmap.org data: blob:; connect-src 'self' https://api.open-meteo.com https://air-quality-api.open-meteo.com https://ipapi.co https://ipwho.is https://nominatim.openstreetmap.org; media-src 'self'; worker-src 'self' blob:;"
     />
     <meta
       name="permissions-policy"
       content="geolocation=(self), accelerometer=(self), gyroscope=(self), bluetooth=(self), wake-lock=(self), camera=(), microphone=(), payment=()"
     />
 
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="dns-prefetch" href="https://api.open-meteo.com" />
     <link rel="dns-prefetch" href="https://tile.openstreetmap.org" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300..800&display=swap"
-      rel="stylesheet"
-    />
+    <style>
+      .shell{min-height:100vh;background:#070709;color:#f8fafc;font-family:Inter,system-ui,sans-serif}.shell-header{display:flex;align-items:center;gap:.75rem;padding:1.25rem 1.25rem 0;max-width:28rem;margin:0 auto}.shell-logo{width:2.75rem;height:2.75rem;border-radius:1rem;background:linear-gradient(135deg,#ff6d2e,#ffb800);display:flex;align-items:center;justify-content:center;color:#020617;font-weight:900}.shell-brand{margin:0;font-size:1.125rem;font-weight:800;letter-spacing:.025em;color:#ff6d2e}.shell-sub{margin:0;font-size:.75rem;color:#94a3b8}.shell-main{max-width:28rem;margin:0 auto;padding:2rem 1.25rem 0}.shell-card{border-radius:1.5rem;padding:1.5rem;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03)}.shell-label{margin:0;font-size:.75rem;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:#94a3b8}.shell-title{margin:1.25rem 0 0;font-size:1.875rem;line-height:1.2;font-weight:800;color:#fff}.shell-skeleton{margin-top:1.5rem;height:3rem;border-radius:1rem;background:linear-gradient(90deg,rgba(255,255,255,.03) 25%,rgba(255,255,255,.08) 50%,rgba(255,255,255,.03) 75%);background-size:200% 100%;animation:shell-shimmer 1.8s ease-in-out infinite}@keyframes shell-shimmer{to{background-position:-200% 0}}
+    </style>
   </head>
   <body
     class="bg-[#070709] text-slate-100 font-sans antialiased overflow-x-hidden select-none touch-manipulation"
   >
-    <div id="root"></div>
+    <div id="root">
+      <!-- App shell estático: primeira pintura útil antes do download/execução do bundle React. -->
+      <div class="shell">
+        <header class="shell-header">
+          <div class="shell-logo">R</div>
+          <div>
+            <p class="shell-brand">RUNOVA</p>
+            <p class="shell-sub">Personal Running Tracker</p>
+          </div>
+        </header>
+        <main class="shell-main">
+          <section class="shell-card">
+            <p class="shell-label">Desempenho geral</p>
+            <p class="shell-title">Preparando seu treino…</p>
+            <div class="shell-skeleton" aria-hidden="true"></div>
+          </section>
+        </main>
+      </div>
+    </div>
     <noscript>
       <div style="padding: 2rem; text-align: center; color: #f8fafc; font-family: sans-serif">
         <h1>RUNOVA</h1>
