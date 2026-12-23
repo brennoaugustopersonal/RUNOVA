@@ -1,14 +1,16 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   createInitialRunState,
-  tickRunSimulation,
   tickGpsRun,
   processGpsUpdate,
+  type RunStartOptions,
 } from '../services/runEngine';
 import { soundService } from '../services/soundService';
 import { voiceService } from '../services/voiceService';
 import { triggerHaptic } from '../services/hapticService';
 import { bluetoothHrService } from '../services/bluetoothHrService';
+import { getActiveWorkoutStep } from '../services/workoutService';
+import { markPlanWorkoutCompleted } from '../services/trainingPlans';
 import {
   saveActiveRunSnapshot,
   loadActiveRunSnapshot,
@@ -18,7 +20,6 @@ import type { ActiveRunSnapshot, RunMode, RunState } from '../types/domain';
 
 const SPEED_OPTIONS = [1, 2, 3, 5, 10];
 const SNAPSHOT_INTERVAL_MS = 5000;
-const MAX_CATCHUP_SECONDS = 30;
 const PACE_ALERT_INTERVAL_MS = 120000;
 
 /**
@@ -30,6 +31,7 @@ function resetGpsTracking(state: RunState): RunState {
   return {
     ...state,
     lastPosition: null,
+    displayPosition: null,
     lastGpsTimestamp: null,
     lastMovementTs: null,
     gpsFixCount: 0,
@@ -54,7 +56,8 @@ export interface UseActiveRunResult {
   requestStartRun: (
     targetDistanceKm: number,
     targetDurationMinutes: number,
-    mode?: RunMode
+    mode?: RunMode,
+    options?: RunStartOptions
   ) => void;
   handleCountdownComplete: () => void;
   resumeInterruptedRun: () => void;
@@ -77,6 +80,7 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     targetDistanceKm: number;
     targetDurationMinutes: number;
     mode: RunMode;
+    options?: RunStartOptions;
   } | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const watchGpsRef = useRef<number | null>(null);
@@ -84,6 +88,8 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
   const onRunCompletedRef = useRef(onRunCompleted);
   const completeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevSplitCountRef = useRef(0);
+  const prevWorkoutStepRef = useRef(-1);
+  const lastSnapshotSigRef = useRef('');
   const gpsSignalStateRef = useRef<'ok' | 'degraded'>('ok');
   const runStateRef = useRef<RunState | null>(runState);
   const lastTickTsRef = useRef<number | null>(null);
@@ -187,16 +193,23 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     return () => window.removeEventListener('beforeunload', handler);
   }, []);
 
-  // Persiste periodicamente a corrida em andamento
+  // Persiste periodicamente a corrida em andamento (com throttle por delta real)
   const runStatus = runState?.status;
   useEffect(() => {
     const isActive = runStatus === 'running' || runStatus === 'paused';
     if (!isActive) return undefined;
 
-    if (runStateRef.current) saveActiveRunSnapshot(runStateRef.current);
-    snapshotTimerRef.current = setInterval(() => {
-      if (runStateRef.current) saveActiveRunSnapshot(runStateRef.current);
-    }, SNAPSHOT_INTERVAL_MS);
+    const persistIfChanged = () => {
+      const current = runStateRef.current;
+      if (!current) return;
+      const sig = `${current.status}|${Math.floor(current.elapsedSeconds)}|${current.currentDistanceKm.toFixed(3)}|${current.splits.length}`;
+      if (sig === lastSnapshotSigRef.current) return;
+      lastSnapshotSigRef.current = sig;
+      saveActiveRunSnapshot(current);
+    };
+
+    persistIfChanged();
+    snapshotTimerRef.current = setInterval(persistIfChanged, SNAPSHOT_INTERVAL_MS);
 
     return () => {
       if (snapshotTimerRef.current) {
@@ -207,8 +220,13 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
   }, [runStatus]);
 
   const requestStartRun = useCallback(
-    (targetDistanceKm: number, targetDurationMinutes: number, mode: RunMode = 'gps') => {
-      pendingConfigRef.current = { targetDistanceKm, targetDurationMinutes, mode };
+    (
+      targetDistanceKm: number,
+      targetDurationMinutes: number,
+      mode: RunMode = 'gps',
+      options?: RunStartOptions
+    ) => {
+      pendingConfigRef.current = { targetDistanceKm, targetDurationMinutes, mode, options };
       setShowCountdown(true);
     },
     []
@@ -217,10 +235,12 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
   const handleCountdownComplete = useCallback(() => {
     setShowCountdown(false);
     if (!pendingConfigRef.current) return;
-    const { targetDistanceKm, targetDurationMinutes, mode } = pendingConfigRef.current;
+    const { targetDistanceKm, targetDurationMinutes, mode, options } = pendingConfigRef.current;
 
     completedRef.current = false;
     prevSplitCountRef.current = 0;
+    prevWorkoutStepRef.current = options?.intervalSteps?.length ? 0 : -1;
+    lastSnapshotSigRef.current = '';
     gpsSignalStateRef.current = 'ok';
     lastPaceAlertRef.current = Date.now();
     lastTickTsRef.current = performance.now();
@@ -229,7 +249,9 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     voiceService.speakStart();
     triggerHaptic('success');
 
-    const initialState = createInitialRunState(targetDistanceKm, targetDurationMinutes, mode);
+    const initialState = options
+      ? createInitialRunState(targetDistanceKm, targetDurationMinutes, mode, options)
+      : createInitialRunState(targetDistanceKm, targetDurationMinutes, mode);
     initialState.status = 'running';
     initialState.startedAt = Date.now();
     setRunState(initialState);
@@ -312,6 +334,10 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
       if (completedRef.current || !stateToSave) return;
       completedRef.current = true;
       clearActiveRunSnapshot();
+      lastSnapshotSigRef.current = '';
+      if (stateToSave.planWorkoutId) {
+        markPlanWorkoutCompleted(stateToSave.planWorkoutId);
+      }
       void releaseWakeLock();
       soundService.playCelebrationSound();
       voiceService.speakFinish(stateToSave.currentDistanceKm ?? 0);
@@ -357,7 +383,9 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
       setRunState((prev) => (prev ? { ...prev, heartRateBpm: hr, bluetoothHrConnected: true } : prev));
     };
     bluetoothHrService.onDisconnect = () => {
-      setRunState((prev) => (prev ? { ...prev, bluetoothHrConnected: false } : prev));
+      setRunState((prev) =>
+        prev ? { ...prev, bluetoothHrConnected: false, heartRateBpm: 0 } : prev
+      );
     };
     await bluetoothHrService.connect();
     return true;
@@ -365,7 +393,9 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
 
   const disconnectBluetoothHr = useCallback(async () => {
     await bluetoothHrService.disconnect();
-    setRunState((prev) => (prev ? { ...prev, bluetoothHrConnected: false } : prev));
+    setRunState((prev) =>
+      prev ? { ...prev, bluetoothHrConnected: false, heartRateBpm: 0 } : prev
+    );
   }, []);
 
   // Observador de GPS — ativo apenas quando o modo é explicitamente 'gps'
@@ -433,20 +463,13 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
         lastTickTsRef.current = now;
         if (!Number.isFinite(deltaSec) || deltaSec < 0) deltaSec = 1;
 
-        if (prev.mode === 'gps') {
-          // Relógio de parede: o tempo de uma corrida real não pode encolher
-          // porque o navegador suspendeu a aba em segundo plano.
-          const wallElapsed =
-            prev.startedAt != null
-              ? (Date.now() - prev.startedAt - (prev.pausedAccumMs || 0)) / 1000
-              : prev.elapsedSeconds + deltaSec;
-          return tickGpsRun(prev, Math.max(0, wallElapsed - prev.elapsedSeconds));
-        }
-
-        // Simulação: o salto de uma aba suspensa é limitado para não
-        // "correr" minutos inteiros de uma vez.
-        if (deltaSec > MAX_CATCHUP_SECONDS) deltaSec = MAX_CATCHUP_SECONDS;
-        return tickRunSimulation(prev, deltaSec);
+        // Relógio de parede: o tempo de uma corrida real não pode encolher
+        // porque o navegador suspendeu a aba em segundo plano.
+        const wallElapsed =
+          prev.startedAt != null
+            ? (Date.now() - prev.startedAt - (prev.pausedAccumMs || 0)) / 1000
+            : prev.elapsedSeconds + deltaSec;
+        return tickGpsRun(prev, Math.max(0, wallElapsed - prev.elapsedSeconds));
       });
     }, 1000);
 
@@ -501,18 +524,33 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     }
   }, [gpsDegraded, runMode, runStatus]);
 
+  // Coach de voz para transições de treino intervalado
+  const activeIntervalSteps = runState?.intervalSteps;
+  const elapsed = runState?.elapsedSeconds ?? 0;
+  useEffect(() => {
+    if (runStatus !== 'running' || !activeIntervalSteps?.length) return;
+    const stepStatus = getActiveWorkoutStep(activeIntervalSteps, elapsed);
+    if (!stepStatus) return;
+    if (stepStatus.index > prevWorkoutStepRef.current) {
+      prevWorkoutStepRef.current = stepStatus.index;
+      soundService.playSplitSound?.();
+      triggerHaptic('medium');
+      voiceService.speak(`${stepStatus.step.label}.`);
+    }
+  }, [activeIntervalSteps, elapsed, runStatus]);
+
   // Coach de ritmo: alerta no máximo a cada 2 minutos quando desvia do alvo
   const currentPace = runState?.currentPaceMinKm ?? 0;
   const targetPace = runState?.targetPaceMinKm ?? 0;
-  const elapsed = runState?.elapsedSeconds ?? 0;
   useEffect(() => {
     if (runStatus !== 'running' || elapsed < 60 || !currentPace || !targetPace) return;
+    if (activeIntervalSteps?.length) return; // em intervalado os avisos seguem as fases
     const now = Date.now();
     if (now - lastPaceAlertRef.current < PACE_ALERT_INTERVAL_MS) return;
     if (Math.abs(currentPace - targetPace) * 60 < 25) return;
     lastPaceAlertRef.current = now;
     voiceService.speakPaceAlert?.(currentPace, targetPace);
-  }, [currentPace, targetPace, elapsed, runStatus]);
+  }, [currentPace, targetPace, elapsed, runStatus, activeIntervalSteps]);
 
   return {
     runState,

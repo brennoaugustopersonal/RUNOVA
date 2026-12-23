@@ -19,7 +19,10 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { useRunHistory } from './hooks/useRunHistory';
 import { useActiveRun } from './hooks/useActiveRun';
 import { useSettings } from './hooks/useSettings';
-import type { RunRecord, RunMode, UnitSystem } from './types/domain';
+import { useShoes } from './hooks/useShoes';
+import { buildWorkoutSteps } from './services/workoutService';
+import type { RunStartOptions } from './services/runEngine';
+import type { PlanWorkout, RunRecord, RunMode, ShoeRecord, UnitSystem } from './types/domain';
 
 // Telas pesadas fora do bundle inicial: só carregam quando usadas.
 const SetupRunModal = lazy(() =>
@@ -51,6 +54,9 @@ const PersonalRecordsCard = lazy(() =>
 const WeeklyVolumeChart = lazy(() =>
   import('./components/WeeklyVolumeChart').then((m) => ({ default: m.WeeklyVolumeChart }))
 );
+const TrainingPlansModal = lazy(() =>
+  import('./components/TrainingPlansModal').then((m) => ({ default: m.TrainingPlansModal }))
+);
 
 const TAB_ORDER: TabKey[] = ['home', 'history', 'stats'];
 const SWIPE_MIN_DISTANCE = 60;
@@ -61,13 +67,17 @@ function Skeleton({ height }: { height: string }) {
 
 function RunDetailsRoute({
   runs,
+  shoes,
   units,
   maxHrBpm,
+  onUpdateRun,
   onClose,
 }: {
   runs: RunRecord[];
+  shoes: ShoeRecord[];
   units: UnitSystem;
   maxHrBpm: number;
+  onUpdateRun: (runId: string, patch: Partial<RunRecord>) => void;
   onClose: () => void;
 }) {
   const { id } = useParams();
@@ -78,8 +88,10 @@ function RunDetailsRoute({
       <RunDetailsModal
         run={run}
         allRuns={runs}
+        shoes={shoes}
         units={units}
         maxHrBpm={maxHrBpm}
+        onUpdateRun={onUpdateRun}
         onClose={onClose}
       />
     </Suspense>
@@ -237,15 +249,18 @@ function AppContent() {
   const location = useLocation();
 
   const [isSetupOpen, setIsSetupOpen] = useState(false);
+  const [isPlansOpen, setIsPlansOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [completedRunData, setCompletedRunData] = useState<RunRecord | null>(null);
 
   const { settings, updateSettings } = useSettings();
+  const { shoes, addShoe, updateShoe, removeShoe } = useShoes();
   const {
     runs,
     stats,
     addRun,
+    updateRun,
     deleteRun,
     importHistory,
     clearHistory,
@@ -275,7 +290,6 @@ function AppContent() {
     discardInterruptedRun,
     pauseRun,
     resumeRun,
-    toggleSpeedMultiplier,
     finishRun,
     resetRun,
     connectBluetoothHr,
@@ -286,6 +300,8 @@ function AppContent() {
 
   const handleOpenSetup = useCallback(() => setIsSetupOpen(true), []);
   const handleCloseSetup = useCallback(() => setIsSetupOpen(false), []);
+  const handleOpenPlans = useCallback(() => setIsPlansOpen(true), []);
+  const handleClosePlans = useCallback(() => setIsPlansOpen(false), []);
 
   const handleCloseSummary = useCallback(() => {
     setCompletedRunData(null);
@@ -293,9 +309,41 @@ function AppContent() {
     navigate('/');
   }, [resetRun, navigate]);
 
+  const handleUpdateRun = useCallback(
+    (runId: string, patch: Partial<RunRecord>) => {
+      const updated = updateRun(runId, patch);
+      if (updated && completedRunData?.id === runId) {
+        setCompletedRunData(updated);
+      }
+    },
+    [updateRun, completedRunData?.id]
+  );
+
   const handleStartRun = useCallback(
-    (targetDistanceKm: number, targetDurationMinutes: number, mode: RunMode) => {
-      requestStartRun(targetDistanceKm, targetDurationMinutes, mode);
+    (
+      targetDistanceKm: number,
+      targetDurationMinutes: number,
+      mode: RunMode,
+      options?: RunStartOptions
+    ) => {
+      requestStartRun(targetDistanceKm, targetDurationMinutes, mode, options);
+    },
+    [requestStartRun]
+  );
+
+  const handleStartPlanWorkout = useCallback(
+    (workout: PlanWorkout) => {
+      const intervalSteps = workout.intervalConfig
+        ? buildWorkoutSteps(workout.intervalConfig)
+        : undefined;
+      requestStartRun(workout.targetDistanceKm, workout.targetDurationMinutes, 'gps', {
+        isFreeRun: Boolean(intervalSteps?.length),
+        workoutType: workout.type,
+        workoutTitle: workout.title,
+        intervalSteps,
+        intervalConfig: workout.intervalConfig ?? null,
+        planWorkoutId: workout.id,
+      });
     },
     [requestStartRun]
   );
@@ -377,7 +425,13 @@ function AppContent() {
 
   const homeView = (
     <div className="space-y-6 animate-fadeIn page-transition">
-      <QuickSummaryCard stats={stats} units={settings.units} onOpenSetup={handleOpenSetup} />
+      <QuickSummaryCard
+        stats={stats}
+        units={settings.units}
+        weeklyGoalKm={settings.weeklyGoalKm}
+        onOpenSetup={handleOpenSetup}
+        onOpenPlans={handleOpenPlans}
+      />
       <Suspense fallback={<Skeleton height="h-24" />}>
         <BadgesGrid runs={runs} />
       </Suspense>
@@ -422,6 +476,7 @@ function AppContent() {
                   units={settings.units}
                   onSelectRun={handleSelectHistoryRun}
                   onDeleteRun={deleteRun}
+                  onImportRuns={importHistory}
                 />
               </div>
             }
@@ -449,7 +504,9 @@ function AppContent() {
                     <QuickSummaryCard
                       stats={stats}
                       units={settings.units}
+                      weeklyGoalKm={settings.weeklyGoalKm}
                       onOpenSetup={handleOpenSetup}
+                      onOpenPlans={handleOpenPlans}
                     />
                     <Suspense fallback={<Skeleton height="h-40" />}>
                       <WeeklyVolumeChart runs={runs} units={settings.units} />
@@ -468,8 +525,9 @@ function AppContent() {
                       />
                     </Suspense>
                     <p className="text-[10px] text-slate-500 text-center leading-relaxed px-2">
-                      Calorias, FC e VO₂máx são estimativas orientativas e não substituem avaliação
-                      médica. Os dados ficam apenas neste dispositivo.
+                      Calorias são estimativas baseadas na distância e no seu perfil. FC só é
+                      registrada com monitor Bluetooth conectado. Os dados ficam apenas neste
+                      dispositivo.
                     </p>
                   </>
                 )}
@@ -485,8 +543,19 @@ function AppContent() {
           <SetupRunModal
             isOpen={isSetupOpen}
             units={settings.units}
+            runs={runs}
             onClose={handleCloseSetup}
             onStartRun={handleStartRun}
+          />
+        </Suspense>
+      )}
+
+      {isPlansOpen && (
+        <Suspense fallback={null}>
+          <TrainingPlansModal
+            isOpen={isPlansOpen}
+            onClose={handleClosePlans}
+            onStartPlanWorkout={handleStartPlanWorkout}
           />
         </Suspense>
       )}
@@ -497,10 +566,14 @@ function AppContent() {
             isOpen={isSettingsOpen}
             settings={settings}
             runs={runs}
+            shoes={shoes}
             onClose={() => setIsSettingsOpen(false)}
             onUpdate={updateSettings}
             onImport={importHistory}
             onClearHistory={() => setConfirmClear(true)}
+            onAddShoe={addShoe}
+            onUpdateShoe={updateShoe}
+            onDeleteShoe={removeShoe}
           />
         </Suspense>
       )}
@@ -528,7 +601,6 @@ function AppContent() {
             onPause={pauseRun}
             onResume={resumeRun}
             onFinish={finishRun}
-            onToggleSpeed={toggleSpeedMultiplier}
             onConnectBluetoothHr={handleConnectBluetoothHr}
             onDisconnectBluetoothHr={handleDisconnectBluetoothHr}
             bluetoothConnected={bluetoothConnected}
@@ -541,8 +613,10 @@ function AppContent() {
           <SessionSummaryModal
             runData={completedRunData}
             historyRuns={runs.filter((r) => r.id !== completedRunData.id)}
+            shoes={shoes}
             units={settings.units}
             maxHrBpm={maxHrBpm}
+            onUpdateRun={handleUpdateRun}
             onClose={handleCloseSummary}
           />
         </Suspense>
@@ -556,8 +630,10 @@ function AppContent() {
           element={
             <RunDetailsRoute
               runs={runs}
+              shoes={shoes}
               units={settings.units}
               maxHrBpm={maxHrBpm}
+              onUpdateRun={handleUpdateRun}
               onClose={handleCloseDetails}
             />
           }

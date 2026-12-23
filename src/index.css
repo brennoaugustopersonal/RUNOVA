@@ -1,11 +1,29 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+@theme {
+  --color-runova-bg: #070709;
+  --color-runova-card: rgba(20, 20, 28, 0.65);
+  --color-runova-card-hover: rgba(28, 28, 40, 0.75);
+  --color-runova-border: rgba(255, 255, 255, 0.08);
+  --color-runova-orange: #ff6d2e;
+  --color-runova-yellow: #ffb800;
+  --color-runova-orange-light: #ff844c;
+  --color-runova-dark-surface: #0f0f14;
+
+  --font-sans: 'Plus Jakarta Sans', Inter, sans-serif;
+
+  --shadow-glow: 0 0 25px rgba(255, 109, 46, 0.25);
+  --shadow-yellow-glow: 0 0 25px rgba(255, 184, 0, 0.25);
+  --shadow-card: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
+
+  --background-image-brand-gradient: linear-gradient(135deg, #ff6d2e 0%, #ffb800 100%);
+  --background-image-brand-gradient-radial: radial-gradient(circle at top right, rgba(255, 109, 46, 0.15), transparent 60%);
+}
 
 @layer base {
   :root {
     color-scheme: dark;
-    /* Altura real do viewport no mobile (barra de endereÃ§o some/aparece) */
+    /* Altura real do viewport no mobile (barra de endereço some/aparece) */
     --app-height: 100dvh;
   }
 
@@ -27,11 +45,10 @@
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: none;
   }
-
 }
 
-/* iOS dÃ¡ zoom automÃ¡tico ao focar inputs com fonte menor que 16px.
-   Precisa vencer as utilities do Tailwind, daÃ­ o !important. */
+/* iOS dá zoom automático ao focar inputs com fonte menor que 16px.
+   Precisa vencer as utilities do Tailwind, daí o !important. */
 @media (pointer: coarse) {
   input:not([type='range']):not([type='checkbox']),
   select,
@@ -69,7 +86,7 @@
   -webkit-text-fill-color: transparent;
 }
 
-/* Pulse animation for active simulation ring */
+/* Pulse animation for active run ring */
 @keyframes ringGlow {
   0%, 100% {
     filter: drop-shadow(0 0 12px rgba(255, 109, 46, 0.4));

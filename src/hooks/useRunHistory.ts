@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   getStoredRuns,
+  getSettings,
   saveRunWithResult,
   deleteRun as deleteRunFromStorage,
   updateRun as updateRunInStorage,
@@ -18,6 +19,7 @@ export interface UseRunHistoryResult {
   runs: RunRecord[];
   stats: RunStats;
   addRun: (activeRunState: RunState) => RunRecord;
+  updateRun: (runId: string, patch: Partial<RunRecord>) => RunRecord | null;
   deleteRun: (runId: string) => void;
   importHistory: (incoming: RunRecord[]) => void;
   clearHistory: () => void;
@@ -49,6 +51,7 @@ export function useRunHistory(): UseRunHistoryResult {
     // em movimento o ritmo exibe "--" em vez de recorde mundial.
     const reliable = isPaceReliable(distanceKm, movingSeconds);
 
+    const settings = getSettings();
     const runData = {
       distanceKm,
       targetDistanceKm: activeRunState.targetDistanceKm,
@@ -59,13 +62,21 @@ export function useRunHistory(): UseRunHistoryResult {
       targetPaceMinKm: activeRunState.targetPaceMinKm,
       speedKmh: reliable ? calculateSpeed(distanceKm, movingSeconds) : 0,
       calories: activeRunState.calories,
-      completedGoal: activeRunState.currentDistanceKm >= activeRunState.targetDistanceKm,
+      completedGoal: activeRunState.isFreeRun
+        ? distanceKm >= 0.5
+        : activeRunState.targetDistanceKm > 0 &&
+          activeRunState.currentDistanceKm >= activeRunState.targetDistanceKm,
       routePoints: activeRunState.routePoints || [],
       splits: activeRunState.splits || [],
       heartRateHistory: activeRunState.heartRateHistory || [],
-      mode: activeRunState.mode || 'simulation',
+      mode: activeRunState.mode || 'gps',
       speedMultiplier: activeRunState.speedMultiplier || 1,
       elevationGainM: activeRunState.elevationGainM || 0,
+      workoutType: activeRunState.workoutType,
+      workoutTitle: activeRunState.workoutTitle ?? null,
+      isFreeRun: Boolean(activeRunState.isFreeRun),
+      ghostRunId: activeRunState.ghostPacer?.runId ?? null,
+      shoeId: settings.defaultShoeId ?? null,
     };
 
     const result = saveRunWithResult(runData);
@@ -110,6 +121,12 @@ export function useRunHistory(): UseRunHistoryResult {
     return saved;
   }, []);
 
+  const updateRun = useCallback((runId: string, patch: Partial<RunRecord>): RunRecord | null => {
+    const updatedList = updateRunInStorage(runId, patch);
+    setRuns(updatedList);
+    return updatedList.find((r) => r.id === runId) ?? null;
+  }, []);
+
   const deleteRun = useCallback((runId: string) => {
     setRuns(deleteRunFromStorage(runId));
   }, []);
@@ -130,6 +147,7 @@ export function useRunHistory(): UseRunHistoryResult {
     runs,
     stats,
     addRun,
+    updateRun,
     deleteRun,
     importHistory,
     clearHistory,

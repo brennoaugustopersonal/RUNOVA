@@ -11,21 +11,28 @@ import {
   Trash2,
   Database,
   ShieldCheck,
+  Target,
 } from 'lucide-react';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { estimateMaxHeartRate } from '../utils/calculations';
 import { getStorageUsageKb } from '../services/storageService';
+import { parseGpxToRuns } from '../services/gpxImport';
 import { downloadJson } from '../utils/download';
-import type { RunRecord, UserSettings } from '../types/domain';
+import { ShoesManager } from './ShoesManager';
+import type { RunRecord, ShoeRecord, UserSettings } from '../types/domain';
 
 interface SettingsModalProps {
   isOpen: boolean;
   settings: UserSettings;
   runs: RunRecord[];
+  shoes: ShoeRecord[];
   onClose: () => void;
   onUpdate: (patch: Partial<UserSettings>) => void;
   onImport: (runs: RunRecord[]) => void;
   onClearHistory: () => void;
+  onAddShoe: (input: { name: string; brand?: string; maxKm?: number; initialKm?: number }) => void;
+  onUpdateShoe: (shoeId: string, patch: Partial<ShoeRecord>) => void;
+  onDeleteShoe: (shoeId: string) => void;
 }
 
 interface NumberFieldProps {
@@ -100,20 +107,36 @@ export function SettingsModal({
   isOpen,
   settings,
   runs,
+  shoes,
   onClose,
   onUpdate,
   onImport,
   onClearHistory,
+  onAddShoe,
+  onUpdateShoe,
+  onDeleteShoe,
 }: SettingsModalProps) {
   const containerRef = useModalA11y(isOpen, onClose);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const gpxInputRef = useRef<HTMLInputElement>(null);
   const [importMessage, setImportMessage] = useState<string | null>(null);
 
   const handleImportFile = useCallback(
     async (file: File | undefined) => {
       if (!file) return;
       try {
-        const parsed: unknown = JSON.parse(await file.text());
+        const text = await file.text();
+        if (file.name.toLowerCase().endsWith('.gpx') || text.trim().startsWith('<?xml') || text.includes('<gpx')) {
+          const parsedGpx = parseGpxToRuns(text, file.name.replace(/\.gpx$/i, ''));
+          if (parsedGpx.error) {
+            setImportMessage(parsedGpx.error);
+            return;
+          }
+          onImport(parsedGpx.runs);
+          setImportMessage(`${parsedGpx.runs.length} rota(s) GPX importada(s) com sucesso.`);
+          return;
+        }
+        const parsed: unknown = JSON.parse(text);
         if (!Array.isArray(parsed)) {
           setImportMessage('Arquivo inválido: esperado um array de corridas.');
           return;
@@ -121,7 +144,7 @@ export function SettingsModal({
         onImport(parsed as RunRecord[]);
         setImportMessage(`${parsed.length} corrida(s) importada(s) com sucesso.`);
       } catch {
-        setImportMessage('Não foi possível ler o arquivo. Verifique se é um JSON exportado daqui.');
+        setImportMessage('Não foi possível ler o arquivo. Use um backup JSON ou arquivo GPX.');
       }
     },
     [onImport]
@@ -174,6 +197,17 @@ export function SettingsModal({
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
+
+        <NumberField
+          label="Meta semanal"
+          value={settings.weeklyGoalKm}
+          min={1}
+          max={150}
+          suffix="km"
+          icon={<Target className="w-4 h-4" />}
+          hint="Alimenta o anel de progresso nos últimos 7 dias na tela inicial."
+          onChange={(weeklyGoalKm) => onUpdate({ weeklyGoalKm })}
+        />
 
         <NumberField
           label="Peso"
@@ -305,6 +339,17 @@ export function SettingsModal({
           </label>
         </div>
 
+        <ShoesManager
+          shoes={shoes}
+          runs={runs}
+          defaultShoeId={settings.defaultShoeId}
+          units={settings.units}
+          onAddShoe={onAddShoe}
+          onUpdateShoe={onUpdateShoe}
+          onDeleteShoe={onDeleteShoe}
+          onSetDefault={(defaultShoeId) => onUpdate({ defaultShoeId })}
+        />
+
         <div className="p-3.5 rounded-2xl glass-panel border border-white/5 space-y-3">
           <div className="flex items-center justify-between">
             <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -316,24 +361,32 @@ export function SettingsModal({
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() =>
                 downloadJson(runs, `runova-backup-${new Date().toISOString().slice(0, 10)}.json`)
               }
-              className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 hover:text-emerald-400 hover:border-emerald-500/30 transition-colors"
+              className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold text-slate-300 hover:text-emerald-400 hover:border-emerald-500/30 transition-colors"
             >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              Exportar
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Backup
             </button>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 hover:text-[#ffb800] hover:border-[#ffb800]/30 transition-colors"
+              className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold text-slate-300 hover:text-[#ffb800] hover:border-[#ffb800]/30 transition-colors"
             >
-              <Upload className="w-4 h-4" aria-hidden="true" />
-              Importar
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => gpxInputRef.current?.click()}
+              className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold text-slate-300 hover:text-[#ff6d2e] hover:border-[#ff6d2e]/30 transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              GPX
             </button>
           </div>
 
@@ -341,6 +394,16 @@ export function SettingsModal({
             ref={fileInputRef}
             type="file"
             accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              void handleImportFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={gpxInputRef}
+            type="file"
+            accept=".gpx,application/gpx+xml,application/xml,text/xml"
             className="hidden"
             onChange={(e) => {
               void handleImportFile(e.target.files?.[0]);

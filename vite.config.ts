@@ -1,11 +1,13 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 const ONE_YEAR = 60 * 60 * 24 * 365;
 
 export default defineConfig({
   plugins: [
+    tailwindcss(),
     react(),
     VitePWA({
       registerType: 'prompt',
@@ -15,7 +17,7 @@ export default defineConfig({
         name: 'RUNOVA — Personal Running Tracker',
         short_name: 'RUNOVA',
         description:
-          'Tracker de corrida com GPS, simulador, clima, zonas de FC e gamificação. Dados 100% locais.',
+          'Tracker de corrida com GPS real, clima, zonas de FC e conquistas. Dados 100% locais.',
         lang: 'pt-BR',
         dir: 'ltr',
         theme_color: '#070709',
@@ -132,7 +134,8 @@ export default defineConfig({
   },
   server: {
     port: 3000,
-    host: true,
+    host: '0.0.0.0',
+    allowedHosts: true,
   },
   preview: {
     port: Number(process.env.PORT) || 4173,

@@ -1,5 +1,13 @@
 import { memo } from 'react';
-import { Activity, Flame, Navigation, ArrowUpRight, CalendarRange, Zap } from 'lucide-react';
+import {
+  Activity,
+  Flame,
+  Navigation,
+  ArrowUpRight,
+  CalendarRange,
+  Zap,
+  CalendarCheck2,
+} from 'lucide-react';
 import {
   formatDistance,
   formatPace,
@@ -13,10 +21,18 @@ import type { RunStats, UnitSystem } from '../types/domain';
 interface QuickSummaryCardProps {
   stats: RunStats;
   units?: UnitSystem;
+  weeklyGoalKm?: number;
   onOpenSetup: () => void;
+  onOpenPlans?: () => void;
 }
 
-function QuickSummaryCardFn({ stats, units = 'metric', onOpenSetup }: QuickSummaryCardProps) {
+function QuickSummaryCardFn({
+  stats,
+  units = 'metric',
+  weeklyGoalKm = 15,
+  onOpenSetup,
+  onOpenPlans,
+}: QuickSummaryCardProps) {
   const {
     totalDistanceKm,
     avgPaceMinKm,
@@ -27,6 +43,11 @@ function QuickSummaryCardFn({ stats, units = 'metric', onOpenSetup }: QuickSumma
     lastRun,
   } = stats;
   const unit = distanceUnitLabel(units);
+  const safeGoal = Math.max(1, weeklyGoalKm);
+  const weekPct = Math.min(100, Math.round((thisWeekKm / safeGoal) * 100));
+  const ringRadius = 24;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - weekPct / 100);
 
   return (
     <div className="space-y-4">
@@ -72,6 +93,58 @@ function QuickSummaryCardFn({ stats, units = 'metric', onOpenSetup }: QuickSumma
           </div>
         </div>
 
+        <div className="mt-4 p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 flex items-center gap-3.5">
+          <div className="relative w-14 h-14 shrink-0 flex items-center justify-center">
+            <svg className="w-14 h-14 -rotate-90" viewBox="0 0 60 60" aria-hidden="true">
+              <circle
+                cx="30"
+                cy="30"
+                r={ringRadius}
+                fill="none"
+                stroke="rgba(255,255,255,0.08)"
+                strokeWidth="5"
+              />
+              <circle
+                cx="30"
+                cy="30"
+                r={ringRadius}
+                fill="none"
+                stroke="url(#weekly-goal-grad)"
+                strokeWidth="5"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringOffset}
+                className="transition-all duration-700"
+              />
+              <defs>
+                <linearGradient id="weekly-goal-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#ff6d2e" />
+                  <stop offset="100%" stopColor="#ffb800" />
+                </linearGradient>
+              </defs>
+            </svg>
+            <span className="absolute text-[11px] font-black text-white font-mono">
+              {weekPct}%
+            </span>
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Meta dos últimos 7 dias
+            </p>
+            <p className="text-sm font-extrabold text-white font-mono mt-0.5">
+              {formatDistance(thisWeekKm, 1, units)}{' '}
+              <span className="text-slate-400 font-semibold">
+                / {formatDistance(safeGoal, 0, units)} {unit}
+              </span>
+            </p>
+            <p className="text-[10px] text-slate-500 mt-0.5">
+              {thisWeekKm >= safeGoal
+                ? 'Meta semanal batida!'
+                : `Faltam ${formatDistance(Math.max(0, safeGoal - thisWeekKm), 1, units)} ${unit}`}
+            </p>
+          </div>
+        </div>
+
         <dl className="grid grid-cols-3 gap-2 mt-4 pt-4 border-t border-white/5">
           <div className="text-center">
             <dt className="text-[10px] uppercase font-bold text-slate-500">Últimos 7 dias</dt>
@@ -96,14 +169,27 @@ function QuickSummaryCardFn({ stats, units = 'metric', onOpenSetup }: QuickSumma
           </div>
         </dl>
 
-        <button
-          type="button"
-          onClick={onOpenSetup}
-          className="w-full mt-5 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 font-extrabold text-sm tracking-wide shadow-glow hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
-        >
-          <span>CONFIGURAR NOVA CORRIDA</span>
-          <ArrowUpRight className="w-4 h-4 stroke-[3]" aria-hidden="true" />
-        </button>
+        <div className="mt-5 flex gap-2">
+          <button
+            type="button"
+            onClick={onOpenSetup}
+            className="flex-1 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#ff6d2e] to-[#ffb800] text-slate-950 font-extrabold text-sm tracking-wide shadow-glow hover:opacity-95 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+          >
+            <span>NOVA CORRIDA</span>
+            <ArrowUpRight className="w-4 h-4 stroke-[3]" aria-hidden="true" />
+          </button>
+          {onOpenPlans && (
+            <button
+              type="button"
+              onClick={onOpenPlans}
+              className="px-4 py-3.5 rounded-2xl bg-white/5 border border-white/10 text-slate-200 hover:border-[#ff6d2e]/40 hover:text-white font-bold text-xs transition-all flex items-center justify-center gap-1.5"
+              aria-label="Abrir planos de treino"
+            >
+              <CalendarCheck2 className="w-4 h-4 text-[#ffb800]" aria-hidden="true" />
+              <span>Planos</span>
+            </button>
+          )}
+        </div>
       </section>
 
       {lastRun && (
@@ -114,7 +200,9 @@ function QuickSummaryCardFn({ stats, units = 'metric', onOpenSetup }: QuickSumma
             </span>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <p className="text-sm font-bold text-slate-200">Última Sessão</p>
+                <p className="text-sm font-bold text-slate-200 truncate">
+                  {lastRun.workoutTitle || 'Última Sessão'}
+                </p>
                 <span className="text-[10px] text-slate-400 flex items-center gap-1">
                   <CalendarRange className="w-3 h-3" aria-hidden="true" />
                   {formatDate(lastRun.date)}

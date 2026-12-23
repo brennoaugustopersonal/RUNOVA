@@ -8,6 +8,7 @@ import {
   Trash2,
   Search,
   Download,
+  Upload,
   Gamepad2,
   MapPin,
 } from 'lucide-react';
@@ -19,6 +20,12 @@ import {
   distanceUnitLabel,
 } from '../utils/formatters';
 import { downloadCsv, downloadJson } from '../utils/download';
+import { parseGpxToRuns } from '../services/gpxImport';
+import {
+  FEELING_OPTIONS,
+  WORKOUT_TYPE_COLORS,
+  WORKOUT_TYPE_LABELS,
+} from '../services/workoutService';
 import { ConfirmDialog } from './ConfirmDialog';
 import type { RunRecord, UnitSystem } from '../types/domain';
 
@@ -28,7 +35,6 @@ const FILTERS = [
   { key: 'all', label: 'Todas' },
   { key: 'goal', label: 'Meta alcançada' },
   { key: 'gps', label: 'GPS real' },
-  { key: 'simulation', label: 'Demo' },
 ] as const;
 
 const SORT_OPTIONS = [
@@ -45,6 +51,7 @@ interface HistoryViewProps {
   units?: UnitSystem;
   onSelectRun: (run: RunRecord) => void;
   onDeleteRun?: (runId: string) => void;
+  onImportRuns?: (runs: RunRecord[]) => void;
   showTools?: boolean;
 }
 
@@ -53,6 +60,7 @@ function HistoryViewFn({
   units = 'metric',
   onSelectRun,
   onDeleteRun,
+  onImportRuns,
   showTools = true,
 }: HistoryViewProps) {
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -60,6 +68,8 @@ function HistoryViewFn({
   const [sortBy, setSortBy] = useState<SortKey>('newest');
   const [searchText, setSearchText] = useState('');
   const [pendingDelete, setPendingDelete] = useState<RunRecord | null>(null);
+  const [gpxFeedback, setGpxFeedback] = useState<string | null>(null);
+  const gpxInputRef = useRef<HTMLInputElement>(null);
   const sentinelRef = useRef<HTMLButtonElement>(null);
   const unit = distanceUnitLabel(units);
 
@@ -67,9 +77,7 @@ function HistoryViewFn({
     let result = runs;
 
     if (activeFilter === 'goal') result = result.filter((r) => r.completedGoal === true);
-    else if (activeFilter === 'gps') result = result.filter((r) => r.mode === 'gps');
-    else if (activeFilter === 'simulation')
-      result = result.filter((r) => !r.mode || r.mode === 'simulation');
+    else if (activeFilter === 'gps') result = result.filter((r) => !r.mode || r.mode === 'gps');
 
     const query = searchText.trim().toLowerCase();
     if (query) {
@@ -134,7 +142,7 @@ function HistoryViewFn({
       run.calories,
       run.elevationGainM ?? 0,
       run.completedGoal ? 'Sim' : 'Não',
-      run.mode ?? 'simulation',
+      run.mode ?? 'gps',
       run.locationLabel ?? '',
     ]);
     downloadCsv([header, ...rows], `runova-corridas-${new Date().toISOString().slice(0, 10)}.csv`);
@@ -143,6 +151,25 @@ function HistoryViewFn({
   const exportJson = useCallback(() => {
     downloadJson(sortedRuns, `runova-corridas-${new Date().toISOString().slice(0, 10)}.json`);
   }, [sortedRuns]);
+
+  const handleGpxSelect = useCallback(
+    async (file: File | undefined) => {
+      if (!file || !onImportRuns) return;
+      try {
+        const text = await file.text();
+        const result = parseGpxToRuns(text, file.name.replace(/\.gpx$/i, ''));
+        if (result.error) {
+          setGpxFeedback(result.error);
+          return;
+        }
+        onImportRuns(result.runs);
+        setGpxFeedback(`${result.runs.length} rota(s) GPX importada(s)!`);
+      } catch {
+        setGpxFeedback('Erro ao ler arquivo GPX.');
+      }
+    },
+    [onImportRuns]
+  );
 
   if (runs.length === 0) {
     return (
@@ -155,6 +182,29 @@ function HistoryViewFn({
           Inicie sua primeira sessão para acompanhar histórico, splits e comparativos de
           desempenho.
         </p>
+        {showTools && onImportRuns && (
+          <>
+            <button
+              type="button"
+              onClick={() => gpxInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-200 hover:border-[#ff6d2e]/40"
+            >
+              <Upload className="w-3.5 h-3.5 text-[#ff6d2e]" aria-hidden="true" />
+              Importar GPX
+            </button>
+            <input
+              ref={gpxInputRef}
+              type="file"
+              accept=".gpx,application/gpx+xml,application/xml,text/xml"
+              className="hidden"
+              onChange={(e) => {
+                void handleGpxSelect(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            {gpxFeedback && <p className="text-xs text-amber-300">{gpxFeedback}</p>}
+          </>
+        )}
       </div>
     );
   }
@@ -237,7 +287,33 @@ function HistoryViewFn({
             >
               <Download className="w-4 h-4" aria-hidden="true" />
             </button>
+            {onImportRuns && (
+              <button
+                type="button"
+                onClick={() => gpxInputRef.current?.click()}
+                className="p-2 rounded-xl bg-white/5 border border-white/10 text-slate-400 hover:text-[#ff6d2e] hover:border-[#ff6d2e]/30 transition-colors"
+                aria-label="Importar arquivo GPX"
+                title="Importar rota GPX"
+              >
+                <Upload className="w-4 h-4" aria-hidden="true" />
+              </button>
+            )}
+            <input
+              ref={gpxInputRef}
+              type="file"
+              accept=".gpx,application/gpx+xml,application/xml,text/xml"
+              className="hidden"
+              onChange={(e) => {
+                void handleGpxSelect(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
           </div>
+          {gpxFeedback && (
+            <p className="text-xs text-amber-300 px-1" role="status">
+              {gpxFeedback}
+            </p>
+          )}
         </>
       )}
 
@@ -274,6 +350,26 @@ function HistoryViewFn({
                         {run.completedGoal && (
                           <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-400 text-[10px] font-bold border border-emerald-500/20">
                             Meta
+                          </span>
+                        )}
+                        {run.workoutType && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border ${WORKOUT_TYPE_COLORS[run.workoutType]}`}
+                          >
+                            {WORKOUT_TYPE_LABELS[run.workoutType]}
+                          </span>
+                        )}
+                        {run.source === 'gpx' && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-sky-500/10 text-sky-400 text-[10px] font-bold border border-sky-500/20">
+                            GPX
+                          </span>
+                        )}
+                        {run.feeling != null && (
+                          <span
+                            className="text-xs leading-none"
+                            aria-label={`Sensação ${run.feeling} de 5`}
+                          >
+                            {FEELING_OPTIONS.find((f) => f.value === run.feeling)?.emoji ?? ''}
                           </span>
                         )}
                       </span>

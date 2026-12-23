@@ -239,8 +239,8 @@ describe('validateRunData (via saveRun)', () => {
     expect(result[0].mode).toBe('gps');
   });
 
-  it('usa simulation como mode padrão', () => {
+  it('usa gps como mode padrão', () => {
     const result = saveRun({ distanceKm: 5 });
-    expect(result[0].mode).toBe('simulation');
+    expect(result[0].mode).toBe('gps');
   });
 });

@@ -9,8 +9,6 @@ import {
 } from '../services/weatherService';
 import type { AirQuality, WeatherSnapshot } from '../types/domain';
 
-const SAO_PAULO: [number, number] = [-23.55, -46.63];
-
 interface HeaderProps {
   onOpenSettings: () => void;
 }
@@ -41,10 +39,9 @@ export function Header({ onOpenSettings }: HeaderProps) {
         setCity(byIp.city);
         const a = await fetchAirQuality(byIp.lat, byIp.lon);
         if (!cancelled && a) setAqi(a);
-        setLoading(false);
-        return;
       }
-      await load(...SAO_PAULO);
+      // Sem localização real nem IP, não inventa clima de outra cidade.
+      if (!cancelled) setLoading(false);
     };
 
     if ('geolocation' in navigator) {

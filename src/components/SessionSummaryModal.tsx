@@ -9,6 +9,7 @@ import {
   Mountain,
   Share2,
   Download,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   formatTime,
@@ -21,10 +22,12 @@ import { HeartRateChart } from './HeartRateChart';
 import { HeartRateZonesCard } from './HeartRateZonesCard';
 import { RouteMap } from './RouteMap';
 import { KmSplitsTable } from './KmSplitsTable';
+import { RunJournalSection } from './RunJournalSection';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { fetchElevationGain, describeTerrain } from '../services/elevationService';
+import { shareOrDownloadCard } from '../services/shareCardService';
 import { downloadGpx } from '../utils/download';
-import type { RunRecord, UnitSystem } from '../types/domain';
+import type { RunRecord, ShoeRecord, UnitSystem } from '../types/domain';
 
 /** Abaixo disto a corrida é curta demais para relevo ou comparação de ritmo. */
 const MIN_DISTANCE_FOR_ELEVATION_KM = 0.5;
@@ -33,20 +36,25 @@ const MIN_DISTANCE_FOR_PACE_COMPARISON_KM = 0.2;
 interface SessionSummaryModalProps {
   runData: RunRecord | null;
   historyRuns?: RunRecord[];
+  shoes?: ShoeRecord[];
   units?: UnitSystem;
   maxHrBpm: number;
+  onUpdateRun?: (runId: string, patch: Partial<RunRecord>) => void;
   onClose: () => void;
 }
 
 function SessionSummaryModalFn({
   runData,
   historyRuns = [],
+  shoes = [],
   units = 'metric',
   maxHrBpm,
+  onUpdateRun,
   onClose,
 }: SessionSummaryModalProps) {
   const [elevationGain, setElevationGain] = useState(runData?.elevationGainM ?? 0);
   const [shareState, setShareState] = useState<'idle' | 'copied'>('idle');
+  const [cardBusy, setCardBusy] = useState(false);
   const containerRef = useModalA11y(runData !== null, onClose);
 
   useEffect(() => {
@@ -155,7 +163,7 @@ function SessionSummaryModalFn({
                   : 'bg-amber-500/10 text-amber-300 border-amber-500/30'
               }`}
             >
-              {isGps ? 'GPS real' : 'Demo indoor'}
+              {isGps ? 'GPS real' : 'Registro legado'}
             </span>{' '}
             Métricas salvas neste dispositivo. Bom trabalho!
           </p>
@@ -252,14 +260,26 @@ function SessionSummaryModalFn({
           </div>
         )}
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            disabled={cardBusy}
+            onClick={() => {
+              setCardBusy(true);
+              void shareOrDownloadCard(runData, units).finally(() => setCardBusy(false));
+            }}
+            className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-[#ff6d2e]/15 border border-[#ff6d2e]/30 text-[11px] font-bold text-[#ffb800] hover:bg-[#ff6d2e]/25 transition-colors disabled:opacity-50"
+          >
+            <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+            {cardBusy ? 'Gerando…' : 'Card PNG'}
+          </button>
           <button
             type="button"
             onClick={() => void handleShare()}
-            className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 hover:text-white transition-colors"
+            className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold text-slate-300 hover:text-white transition-colors"
           >
-            <Share2 className="w-4 h-4" aria-hidden="true" />
-            {shareState === 'copied' ? 'Copiado!' : 'Compartilhar'}
+            <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+            {shareState === 'copied' ? 'Copiado!' : 'Texto'}
           </button>
           <button
             type="button"
@@ -272,18 +292,25 @@ function SessionSummaryModalFn({
                 `runova-${runData.id}.gpx`
               )
             }
-            className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 hover:text-[#ffb800] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold text-slate-300 hover:text-[#ffb800] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             title={
               routePoints.length < 2 ? 'Sem rota gravada' : 'Exportar GPX (Strava, Garmin, Komoot)'
             }
           >
-            <Download className="w-4 h-4" aria-hidden="true" />
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
             GPX
           </button>
         </div>
 
+        <RunJournalSection
+          run={runData}
+          shoes={shoes}
+          onSave={onUpdateRun ? (patch) => onUpdateRun(runData.id, patch) : undefined}
+        />
+
         <p className="text-[10px] text-slate-500 text-center leading-relaxed">
-          Calorias e FC são estimativas baseadas no seu perfil. Elevação via Open-Meteo (gratuito).
+          Calorias são calculadas a partir da distância e do seu perfil. FC só é registrada com
+          monitor Bluetooth conectado. Elevação via Open-Meteo (gratuito).
         </p>
 
         {splits.length > 0 && <KmSplitsTable splits={splits} units={units} />}

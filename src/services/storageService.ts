@@ -3,16 +3,21 @@ import type {
   RoutePoint,
   RunRecord,
   RunState,
+  ShoeRecord,
   StorageWriteResult,
   UserSettings,
+  WorkoutType,
 } from '../types/domain';
 
 const STORAGE_KEY = 'runova_runs_history_v1';
 const ACTIVE_RUN_KEY = 'runova_active_run_v1';
 const SETTINGS_KEY = 'runova_settings_v1';
+const SHOES_KEY = 'runova_shoes_v1';
+const CURRENT_SCHEMA_VERSION = 2;
 const MAX_ROUTE_POINTS = 5000;
 const MAX_STORAGE_ITEMS = 200;
 const SNAPSHOT_TTL_MS = 12 * 60 * 60 * 1000;
+const VALID_WORKOUT_TYPES: WorkoutType[] = ['easy', 'tempo', 'interval', 'long', 'race', 'free'];
 
 /**
  * Cache em memória: guarda o último raw string + array já parseado,
@@ -75,7 +80,19 @@ function toNonNegative(value: unknown, fallback = 0): number {
 
 /** Valida e normaliza os dados de uma corrida antes de persistir. */
 function validateRunData(data: Partial<RunRecord> & Record<string, unknown>) {
+  const rawFeeling = Number(data.feeling);
+  const feeling =
+    Number.isFinite(rawFeeling) && rawFeeling >= 1 && rawFeeling <= 5
+      ? Math.round(rawFeeling)
+      : null;
+  const workoutType =
+    typeof data.workoutType === 'string' &&
+    VALID_WORKOUT_TYPES.includes(data.workoutType as WorkoutType)
+      ? (data.workoutType as WorkoutType)
+      : undefined;
+
   return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
     distanceKm: toNonNegative(data.distanceKm),
     targetDistanceKm: toNonNegative(data.targetDistanceKm),
     durationSeconds: Math.floor(toNonNegative(data.durationSeconds)),
@@ -90,12 +107,20 @@ function validateRunData(data: Partial<RunRecord> & Record<string, unknown>) {
     heartRateHistory: Array.isArray(data.heartRateHistory)
       ? data.heartRateHistory.slice(-600)
       : [],
-    mode: data.mode === 'gps' ? ('gps' as const) : ('simulation' as const),
+    mode: data.mode === 'simulation' ? ('simulation' as const) : ('gps' as const),
     speedMultiplier: Math.max(1, Math.round(toNonNegative(data.speedMultiplier, 1))),
     elevationGainM: Math.round(toNonNegative(data.elevationGainM)),
     targetPaceMinKm: toNonNegative(data.targetPaceMinKm),
     weather: data.weather ?? null,
     locationLabel: typeof data.locationLabel === 'string' ? data.locationLabel : null,
+    notes: typeof data.notes === 'string' ? data.notes.slice(0, 1000) : undefined,
+    feeling,
+    workoutType,
+    workoutTitle: typeof data.workoutTitle === 'string' ? data.workoutTitle.slice(0, 80) : null,
+    shoeId: typeof data.shoeId === 'string' && data.shoeId.trim() ? data.shoeId : null,
+    isFreeRun: Boolean(data.isFreeRun),
+    ghostRunId: typeof data.ghostRunId === 'string' ? data.ghostRunId : null,
+    source: data.source === 'gpx' ? ('gpx' as const) : ('runova' as const),
   };
 }
 
@@ -305,6 +330,8 @@ export const DEFAULT_SETTINGS: UserSettings = {
   voiceMuted: false,
   units: 'metric',
   audioCuesKm: true,
+  weeklyGoalKm: 15,
+  defaultShoeId: null,
 };
 
 const SETTINGS_BOUNDS: Record<string, [number, number]> = {
@@ -312,6 +339,7 @@ const SETTINGS_BOUNDS: Record<string, [number, number]> = {
   heightCm: [100, 230],
   ageYears: [10, 100],
   restingHrBpm: [30, 110],
+  weeklyGoalKm: [1, 300],
 };
 
 function sanitizeSettings(raw: Partial<UserSettings>): UserSettings {
@@ -327,6 +355,10 @@ function sanitizeSettings(raw: Partial<UserSettings>): UserSettings {
   merged.units = merged.units === 'imperial' ? 'imperial' : 'metric';
   merged.voiceMuted = Boolean(merged.voiceMuted);
   merged.audioCuesKm = merged.audioCuesKm !== false;
+  merged.defaultShoeId =
+    typeof merged.defaultShoeId === 'string' && merged.defaultShoeId.trim()
+      ? merged.defaultShoeId
+      : null;
   return merged;
 }
 
@@ -359,13 +391,85 @@ export function resetSettingsCache(): void {
   settingsCache = null;
 }
 
+// ─── Tênis / Equipamentos ───
+
+export function getStoredShoes(): ShoeRecord[] {
+  try {
+    const raw = safeGetItem(SHOES_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is ShoeRecord => Boolean(item && typeof item.id === 'string' && typeof item.name === 'string'))
+      .map((item) => ({
+        id: item.id,
+        name: item.name.slice(0, 60),
+        brand: typeof item.brand === 'string' ? item.brand.slice(0, 40) : undefined,
+        maxKm: Math.max(100, Math.min(2000, Number(item.maxKm) || 600)),
+        initialKm: Math.max(0, Number(item.initialKm) || 0),
+        retired: Boolean(item.retired),
+        createdAt: typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function writeShoes(shoes: ShoeRecord[]): ShoeRecord[] {
+  try {
+    localStorage.setItem(SHOES_KEY, JSON.stringify(shoes));
+  } catch {
+    // armazenamento indisponível
+  }
+  return shoes;
+}
+
+export function saveShoe(input: {
+  name: string;
+  brand?: string;
+  maxKm?: number;
+  initialKm?: number;
+}): ShoeRecord[] {
+  const name = input.name.trim().slice(0, 60);
+  if (!name) return getStoredShoes();
+  const shoe: ShoeRecord = {
+    id: `shoe-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    brand: input.brand?.trim().slice(0, 40) || undefined,
+    maxKm: Math.max(100, Math.min(2000, Number(input.maxKm) || 600)),
+    initialKm: Math.max(0, Number(input.initialKm) || 0),
+    retired: false,
+    createdAt: new Date().toISOString(),
+  };
+  return writeShoes([shoe, ...getStoredShoes()]);
+}
+
+export function updateShoe(shoeId: string, patch: Partial<ShoeRecord>): ShoeRecord[] {
+  const next = getStoredShoes().map((shoe) =>
+    shoe.id === shoeId ? { ...shoe, ...patch, id: shoe.id } : shoe
+  );
+  return writeShoes(next);
+}
+
+export function deleteShoe(shoeId: string): ShoeRecord[] {
+  return writeShoes(getStoredShoes().filter((shoe) => shoe.id !== shoeId));
+}
+
+export function getShoeTotalKm(shoe: ShoeRecord, runs: RunRecord[]): number {
+  const loggedKm = runs
+    .filter((run) => run.shoeId === shoe.id)
+    .reduce((sum, run) => sum + (Number(run.distanceKm) || 0), 0);
+  return shoe.initialKm + loggedKm;
+}
+
 /** Estimativa do espaço usado pelo app no localStorage, em KB. */
 export function getStorageUsageKb(): number {
   try {
     const runs = safeGetItem(STORAGE_KEY)?.length ?? 0;
     const active = safeGetItem(ACTIVE_RUN_KEY)?.length ?? 0;
     const settings = safeGetItem(SETTINGS_KEY)?.length ?? 0;
-    return Math.round(((runs + active + settings) * 2) / 1024);
+    const shoes = safeGetItem(SHOES_KEY)?.length ?? 0;
+    return Math.round(((runs + active + settings + shoes) * 2) / 1024);
   } catch {
     return 0;
   }

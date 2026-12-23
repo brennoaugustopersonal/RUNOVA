@@ -3,7 +3,6 @@ import {
   Pause,
   Play,
   Square,
-  FastForward,
   Heart,
   Volume2,
   VolumeX,
@@ -12,6 +11,8 @@ import {
   Bluetooth,
   BluetoothConnected,
   Mountain,
+  Ghost,
+  Timer,
 } from 'lucide-react';
 import {
   formatTime,
@@ -25,6 +26,7 @@ import { voiceService } from '../services/voiceService';
 import { RouteMap } from './RouteMap';
 import { ConfirmDialog } from './ConfirmDialog';
 import { getMetricConfidence } from '../services/physioEstimation';
+import { computeGhostDelta, getActiveWorkoutStep } from '../services/workoutService';
 import type { RunState, UnitSystem } from '../types/domain';
 
 const MIN_PACE = 2.0;
@@ -36,7 +38,6 @@ interface ActiveRunViewProps {
   onPause: () => void;
   onResume: () => void;
   onFinish: () => void;
-  onToggleSpeed: () => void;
   onConnectBluetoothHr?: () => Promise<void> | void;
   onDisconnectBluetoothHr?: () => Promise<void> | void;
   bluetoothConnected?: boolean;
@@ -80,15 +81,12 @@ function ActiveRunViewFn({
   onPause,
   onResume,
   onFinish,
-  onToggleSpeed,
   onConnectBluetoothHr,
   onDisconnectBluetoothHr,
   bluetoothConnected = false,
 }: ActiveRunViewProps) {
   const [isMuted, setIsMuted] = useState(voiceService.muted);
-  const [viewMode, setViewMode] = useState<'ring' | 'map'>(() =>
-    runState?.mode === 'gps' ? 'map' : 'ring'
-  );
+  const [viewMode, setViewMode] = useState<'ring' | 'map'>('map');
   const [btConnecting, setBtConnecting] = useState(false);
   const [confirmFinish, setConfirmFinish] = useState(false);
 
@@ -121,11 +119,10 @@ function ActiveRunViewFn({
     calories,
     progressPercent,
     status,
-    speedMultiplier,
     heartRateBpm,
-    cadenceSpm,
     routePoints,
     lastPosition,
+    displayPosition,
     mode,
     gpsAccuracy,
     gpsDegraded,
@@ -135,16 +132,22 @@ function ActiveRunViewFn({
     splits,
     isStationary,
     movingSeconds,
+    isFreeRun,
+    intervalSteps,
+    ghostPacer,
   } = runState;
 
+  const mapCurrentPos = displayPosition ?? (lastPosition ? { ...lastPosition, accuracy: gpsAccuracy } : null);
   const isPaused = status === 'paused';
-  const isStopped = mode === 'gps' && !isPaused && isStationary;
+  const isStopped = !isPaused && isStationary;
   const awaitingGpsFix =
-    mode === 'gps' && !isPaused && (gpsFixCount ?? 0) <= 2 && routePoints.length === 0;
+    !isPaused && (gpsFixCount ?? 0) <= 2 && routePoints.length === 0 && !mapCurrentPos;
   const noMovementYet =
-    mode === 'gps' && !isPaused && !awaitingGpsFix && elapsedSeconds >= 5 && currentDistanceKm < 0.02;
+    !isPaused && !awaitingGpsFix && elapsedSeconds >= 5 && currentDistanceKm < 0.02;
   const isShortRun = elapsedSeconds < 60 || currentDistanceKm < 0.2;
   const unit = distanceUnitLabel(units);
+  const activeStep = getActiveWorkoutStep(intervalSteps, elapsedSeconds);
+  const ghostDelta = computeGhostDelta(ghostPacer, movingSeconds || elapsedSeconds, currentDistanceKm);
 
   const strokeWidth = 12;
   const outerRadius = 110;
@@ -198,17 +201,15 @@ function ActiveRunViewFn({
             <span>
               {isPaused
                 ? 'EM PAUSA'
-                : mode === 'gps'
-                  ? awaitingGpsFix
-                    ? 'BUSCANDO GPS…'
-                    : gpsDegraded
-                      ? 'GPS FRACO'
-                      : isStopped
-                        ? 'PARADO'
-                        : 'GPS AO VIVO'
-                  : 'DEMO'}
+                : awaitingGpsFix
+                  ? 'BUSCANDO GPS…'
+                  : gpsDegraded
+                    ? 'GPS FRACO'
+                    : isStopped
+                      ? 'PARADO'
+                      : 'GPS AO VIVO'}
             </span>
-            {mode === 'gps' && gpsAccuracy != null && (
+            {gpsAccuracy != null && (
               <span className="text-[10px] text-slate-400 font-mono">±{gpsAccuracy} m</span>
             )}
           </p>
@@ -254,17 +255,7 @@ function ActiveRunViewFn({
               </button>
             )}
 
-            {mode === 'simulation' && (
-              <button
-                type="button"
-                onClick={onToggleSpeed}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/5 border border-white/10 hover:bg-white/10 text-xs font-bold text-slate-300 transition-colors"
-                aria-label={`Velocidade da simulação: ${speedMultiplier} vezes. Tocar para alterar`}
-              >
-                <FastForward className="w-3.5 h-3.5 text-[#ffb800]" aria-hidden="true" />
-                {speedMultiplier}x
-              </button>
-            )}
+
 
             <button
               type="button"
@@ -287,7 +278,7 @@ function ActiveRunViewFn({
             {awaitingGpsFix && (
               <p className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/20 text-[11px] text-sky-200 leading-relaxed">
                 Buscando sinal GPS… vá para área aberta e comece a se mover. O cronômetro corre,
-                mas a distância só anda com fixes reais (±25 m ou melhor, mín. 8 m).
+                mas a distância só anda com fixes reais (±25 m ou melhor, mín. 15 m).
               </p>
             )}
             {mode === 'gps' && gpsErrorMessage && !awaitingGpsFix && (
@@ -306,19 +297,78 @@ function ActiveRunViewFn({
           </div>
         )}
 
+        {/* Card de fase atual do treino intervalado */}
+        {activeStep && (
+          <div className="relative z-10 p-3.5 rounded-2xl glass-panel border border-[#ff6d2e]/30 bg-[#ff6d2e]/[0.06] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-extrabold text-[#ffb800]">
+                <Timer className="w-4 h-4" aria-hidden="true" />
+                {activeStep.finished ? 'Intervalado concluído!' : activeStep.step.label}
+              </span>
+              <span className="text-lg font-black font-mono text-white">
+                {formatTime(activeStep.stepRemainingSeconds)}
+              </span>
+            </div>
+            <div className="h-2 rounded-full bg-slate-800/90 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  activeStep.step.phase === 'work'
+                    ? 'bg-gradient-to-r from-[#ff6d2e] to-[#ffb800]'
+                    : activeStep.step.phase === 'recovery'
+                      ? 'bg-sky-400'
+                      : 'bg-emerald-400'
+                }`}
+                style={{ width: `${activeStep.stepProgressPercent}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-400">
+              <span>
+                Etapa {activeStep.index + 1}/{activeStep.totalSteps}
+              </span>
+              <span>
+                {activeStep.nextStep
+                  ? `Próximo: ${activeStep.nextStep.label} (${formatTime(activeStep.nextStep.durationSeconds)})`
+                  : 'Última etapa!'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Comparação ao vivo com Corredor Fantasma */}
+        {ghostDelta && (
+          <div
+            className={`relative z-10 px-3.5 py-2.5 rounded-2xl border flex items-center justify-between text-xs ${
+              ghostDelta.ahead
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                : 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 font-bold">
+              <Ghost className="w-4 h-4" aria-hidden="true" />
+              Fantasma
+            </span>
+            <span className="font-mono font-extrabold">
+              {ghostDelta.ahead ? '+' : '−'}
+              {Math.abs(ghostDelta.deltaMeters)} m · {ghostDelta.ahead ? 'à frente' : 'atrás'}
+            </span>
+          </div>
+        )}
+
         {/* Anel duplo ou mapa */}
         <div className="relative z-10 flex flex-col items-center justify-center my-auto py-2">
           {viewMode === 'map' ? (
             <div className="w-full max-w-sm space-y-2">
               <RouteMap
                 routePoints={routePoints}
-                currentPos={lastPosition}
+                currentPos={mapCurrentPos}
                 height="260px"
-                live={mode === 'gps'}
+                live
               />
               <p className="text-center text-[11px] text-slate-400 font-medium">
-                {routePoints.length} pontos gravados · faltam{' '}
-                {formatDistance(remainingKm, 2, units)} {unit}
+                {routePoints.length} pontos gravados ·{' '}
+                {isFreeRun
+                  ? 'corrida livre'
+                  : `faltam ${formatDistance(remainingKm, 2, units)} ${unit}`}
                 {mode === 'gps' && (
                   <>
                     {' '}· {gpsFixCount ?? 0} fixes
@@ -412,50 +462,28 @@ function ActiveRunViewFn({
           )}
         </div>
 
-        {/* Telemetria fisiológica */}
-        <div className="relative z-10 grid grid-cols-2 gap-3">
-          <div className="p-3.5 rounded-2xl glass-panel border border-white/5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+        {/* Batimentos reais — só exibidos quando há cinta cardíaca Bluetooth conectada */}
+        {bluetoothConnected && heartRateBpm > 0 && (
+          <div className="relative z-10 p-3.5 rounded-2xl glass-panel border border-emerald-500/20 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               <span className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-500 shrink-0">
                 <Heart className="w-4 h-4 animate-pulse" aria-hidden="true" />
               </span>
               <div className="min-w-0">
-                <p className="text-[10px] uppercase font-bold text-slate-400">Batimentos</p>
-                <p className="text-lg font-black text-white font-mono">
+                <p className="text-[10px] uppercase font-bold text-slate-400">
+                  Frequência cardíaca
+                </p>
+                <p className="text-xl font-black text-white font-mono">
                   {heartRateBpm}
                   <span className="text-xs text-rose-400 font-normal ml-1">bpm</span>
                 </p>
               </div>
             </div>
-            <span
-              className={`px-1.5 py-0.5 rounded text-[8px] font-bold uppercase shrink-0 ${
-                bluetoothConnected
-                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                  : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-              }`}
-            >
-              {bluetoothConnected ? 'real' : 'est'}
+            <span className="px-2 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+              sensor real
             </span>
           </div>
-
-          <div className="p-3.5 rounded-2xl glass-panel border border-white/5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-400 shrink-0">
-                <Activity className="w-4 h-4" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[10px] uppercase font-bold text-slate-400">Cadência</p>
-                <p className="text-lg font-black text-white font-mono">
-                  {cadenceSpm > 0 ? cadenceSpm : '--'}
-                  <span className="text-xs text-amber-400 font-normal ml-1">spm</span>
-                </p>
-              </div>
-            </div>
-            <span className="px-1.5 py-0.5 rounded text-[8px] font-bold uppercase bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
-              est
-            </span>
-          </div>
-        </div>
+        )}
 
         {/* Métricas principais e ações */}
         <div className="relative z-10 space-y-3">
@@ -487,14 +515,10 @@ function ActiveRunViewFn({
             />
           </div>
 
-          <div className="flex items-center justify-center gap-4 text-[10px] text-slate-500">
+          <div className="flex items-center justify-center gap-3 text-[10px] text-slate-500">
             <span className="flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-              medido
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-              estimado
+              dados reais
             </span>
             {splits.length > 0 && <span>· {splits.length} km marcados</span>}
             {mode === 'gps' && elapsedSeconds - movingSeconds > 30 && (

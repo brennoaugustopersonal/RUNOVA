@@ -16,7 +16,6 @@ const TILE_OPTIONS: L.TileLayerOptions = {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
 };
 
-const DEFAULT_CENTER: RoutePoint = [-23.5874, -46.6576];
 const FIT_THROTTLE_MS = 2500;
 
 interface RouteMapInnerProps {
@@ -24,6 +23,15 @@ interface RouteMapInnerProps {
   currentPos?: GeoPosition | null;
   height?: string;
   live?: boolean;
+}
+
+function createUserDotIcon(): L.DivIcon {
+  return L.divIcon({
+    className: '',
+    html: '<span style="display:block;width:16px;height:16px;border-radius:50%;background:linear-gradient(135deg,#ff6d2e,#ffb800);border:2px solid #fff;box-shadow:0 0 10px rgba(255,109,46,0.75);"></span>',
+    iconSize: [16, 16],
+    iconAnchor: [8, 8],
+  });
 }
 
 function RouteMapInner({
@@ -36,33 +44,39 @@ function RouteMapInner({
   const mapRef = useRef<L.Map | null>(null);
   const polylineRef = useRef<L.Polyline | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const accuracyCircleRef = useRef<L.Circle | null>(null);
   const boundsRef = useRef<L.LatLngBounds | null>(null);
   const lastFitRef = useRef(0);
   const lastPointCountRef = useRef(0);
+  const hasCenteredRef = useRef(false);
   const [tileError, setTileError] = useState(false);
+
+  const hasRealFix = Boolean(currentPos) || routePoints.length > 0;
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container || mapRef.current) return undefined;
 
     const first = routePoints[0];
-    const center: RoutePoint = currentPos
+    const initialCenter: RoutePoint | null = currentPos
       ? [currentPos.lat, currentPos.lon]
-      : first ?? DEFAULT_CENTER;
+      : first ?? null;
 
+    // Nunca centraliza nem coloca marcador em uma cidade fictícia antes de um fix real.
     const map = L.map(container, {
-      center,
-      zoom: 16,
+      center: initialCenter ?? [0, 0],
+      zoom: initialCenter ? 16 : 2,
       zoomControl: false,
       attributionControl: true,
-      preferCanvas: true, // canvas escala muito melhor com rotas longas
+      preferCanvas: true,
     });
+
+    if (initialCenter) hasCenteredRef.current = true;
 
     const layer = L.tileLayer(TILE_URL, TILE_OPTIONS).addTo(map);
     let errorCount = 0;
     layer.on('tileerror', () => {
       errorCount += 1;
-      // Um tile isolado pode falhar em qualquer rede; só alerta em falha sistêmica.
       if (errorCount >= 6) setTileError(true);
     });
     layer.on('tileload', () => {
@@ -78,20 +92,8 @@ function RouteMapInner({
       lineJoin: 'round',
     }).addTo(map);
 
-    markerRef.current = L.marker(center, {
-      icon: L.divIcon({
-        className: '',
-        html: '<span style="display:block;width:16px;height:16px;border-radius:50%;background:linear-gradient(135deg,#ff6d2e,#ffb800);border:2px solid #fff;box-shadow:0 0 8px rgba(255,109,46,0.6);"></span>',
-        iconSize: [16, 16],
-        iconAnchor: [8, 8],
-      }),
-      keyboard: false,
-    }).addTo(map);
-
     mapRef.current = map;
 
-    // O mapa costuma montar dentro de um modal ainda animando: sem
-    // invalidateSize o Leaflet calcula 0×0 e a área fica cinza.
     const observer = new ResizeObserver(() => map.invalidateSize({ animate: false }));
     observer.observe(container);
     const initialFix = setTimeout(() => map.invalidateSize({ animate: false }), 250);
@@ -103,8 +105,10 @@ function RouteMapInner({
       mapRef.current = null;
       polylineRef.current = null;
       markerRef.current = null;
+      accuracyCircleRef.current = null;
       boundsRef.current = null;
       lastPointCountRef.current = 0;
+      hasCenteredRef.current = false;
     };
     // Executa uma única vez: as atualizações vivem no efeito abaixo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,8 +117,7 @@ function RouteMapInner({
   useEffect(() => {
     const map = mapRef.current;
     const polyline = polylineRef.current;
-    const marker = markerRef.current;
-    if (!map || !polyline || !marker) return;
+    if (!map || !polyline) return;
 
     const sync = syncRoutePolyline(polyline, routePoints, lastPointCountRef.current);
     lastPointCountRef.current = sync.syncedCount;
@@ -135,9 +138,6 @@ function RouteMapInner({
       const grew = sync.appendedCount > 0;
 
       if (routePoints.length >= 2 && boundsRef.current) {
-        // Durante o rastreamento ao vivo, refazer o enquadramento a cada ponto
-        // causa tremulação — limita a uma vez a cada 2,5 s. Os limites são
-        // incrementais: a rota inteira não é reprocessada para enquadrar um fix.
         if (!grew || now - lastFitRef.current > FIT_THROTTLE_MS) {
           map.fitBounds(boundsRef.current, {
             padding: [20, 20],
@@ -150,13 +150,61 @@ function RouteMapInner({
         }
       } else {
         map.setView(routePoints[0], 16);
+        hasCenteredRef.current = true;
       }
     }
 
     if (currentPos) {
       const latLng: RoutePoint = [currentPos.lat, currentPos.lon];
-      marker.setLatLng(latLng);
-      if (routePoints.length <= 1) map.panTo(latLng);
+
+      // Só cria o marcador de posição depois de receber um fix GPS real.
+      if (!markerRef.current) {
+        markerRef.current = L.marker(latLng, {
+          icon: createUserDotIcon(),
+          keyboard: false,
+        }).addTo(map);
+      } else {
+        markerRef.current.setLatLng(latLng);
+      }
+
+      // Círculo de precisão real (±metros) reportada pelo sensor GPS.
+      const acc = currentPos.accuracy;
+      if (acc != null && Number.isFinite(acc) && acc > 0) {
+        if (!accuracyCircleRef.current) {
+          accuracyCircleRef.current = L.circle(latLng, {
+            radius: acc,
+            color: '#ff6d2e',
+            weight: 1,
+            opacity: 0.45,
+            fillColor: '#ff6d2e',
+            fillOpacity: 0.12,
+            interactive: false,
+          }).addTo(map);
+        } else {
+          accuracyCircleRef.current.setLatLng(latLng);
+          accuracyCircleRef.current.setRadius(acc);
+        }
+      } else if (accuracyCircleRef.current) {
+        accuracyCircleRef.current.remove();
+        accuracyCircleRef.current = null;
+      }
+
+      if (!hasCenteredRef.current) {
+        map.setView(latLng, 16);
+        hasCenteredRef.current = true;
+      } else if (routePoints.length <= 1) {
+        map.panTo(latLng, { animate: true });
+      }
+    } else {
+      // Sem posição real: garante que nenhum pino ou círculo fantasma fique visível.
+      if (markerRef.current) {
+        markerRef.current.remove();
+        markerRef.current = null;
+      }
+      if (accuracyCircleRef.current) {
+        accuracyCircleRef.current.remove();
+        accuracyCircleRef.current = null;
+      }
     }
   }, [routePoints, currentPos]);
 
@@ -168,24 +216,38 @@ function RouteMapInner({
           style={{ height }}
           className="relative w-full z-0 bg-[#0a0a0f]"
           role="img"
-          aria-label={`Mapa da rota com ${routePoints.length} pontos registrados`}
+          aria-label={
+            hasRealFix
+              ? `Mapa da rota com ${routePoints.length} pontos registrados`
+              : 'Mapa aguardando sinal GPS real'
+          }
         />
       </div>
 
-      {tileError && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[#0a0a0f]/95 z-[500] pointer-events-none">
-          <span className="text-3xl" aria-hidden="true">
-            🗺️
+      {!hasRealFix && !tileError && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0a0a0f]/92 backdrop-blur-sm z-[500] px-6 text-center pointer-events-none">
+          <span className="w-8 h-8 rounded-full border-2 border-[#ff6d2e]/30 border-t-[#ff6d2e] animate-spin" />
+          <span className="text-white text-sm font-bold">Aguardando sinal GPS real…</span>
+          <span className="text-slate-400 text-[11px] leading-relaxed">
+            O marcador só aparece depois que o aparelho confirmar sua localização real.
           </span>
+        </div>
+      )}
+
+      {tileError && hasRealFix && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-[#0a0a0f]/95 z-[500] pointer-events-none">
           <span className="text-white text-sm font-semibold">Mapa indisponível offline</span>
           <span className="text-slate-400 text-xs">A rota continua sendo gravada normalmente</span>
         </div>
       )}
 
-      {live && (
-        <div className="absolute top-2 right-2 z-[500] px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-md border border-white/10 text-[10px] font-bold text-[#ff6d2e] flex items-center gap-1 pointer-events-none">
+      {live && hasRealFix && (
+        <div className="absolute top-2 right-2 z-[500] px-2.5 py-1 rounded-full bg-black/75 backdrop-blur-md border border-white/10 text-[10px] font-bold text-[#ff6d2e] flex items-center gap-1.5 pointer-events-none">
           <span className="w-1.5 h-1.5 rounded-full bg-[#ff6d2e] animate-ping" aria-hidden="true" />
-          Rastreamento ao vivo
+          <span>
+            GPS ao vivo
+            {currentPos?.accuracy != null ? ` · ±${Math.round(currentPos.accuracy)} m` : ''}
+          </span>
         </div>
       )}
     </div>

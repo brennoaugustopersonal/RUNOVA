@@ -27,6 +27,7 @@ export interface HeartRateSample {
 export interface GeoPosition {
   lat: number;
   lon: number;
+  accuracy?: number | null;
 }
 
 export interface GpsFixSample {
@@ -35,11 +36,87 @@ export interface GpsFixSample {
   timestamp: number;
 }
 
+export type WorkoutType = 'easy' | 'tempo' | 'interval' | 'long' | 'race' | 'free';
+
+export type IntervalPhase = 'warmup' | 'work' | 'recovery' | 'cooldown';
+
+export interface WorkoutStep {
+  phase: IntervalPhase;
+  label: string;
+  durationSeconds: number;
+  targetPaceMinKm?: number;
+}
+
+export interface IntervalConfig {
+  id?: string;
+  name: string;
+  warmupSeconds: number;
+  workSeconds: number;
+  recoverySeconds: number;
+  rounds: number;
+  cooldownSeconds: number;
+  workPaceMinKm?: number;
+}
+
+export interface ShoeRecord {
+  id: string;
+  name: string;
+  brand?: string;
+  maxKm: number;
+  initialKm: number;
+  retired: boolean;
+  createdAt: string;
+}
+
+export interface PlanWorkout {
+  id: string;
+  week: number;
+  day: number;
+  title: string;
+  description: string;
+  type: WorkoutType;
+  targetDistanceKm: number;
+  targetDurationMinutes: number;
+  intervalConfig?: IntervalConfig;
+}
+
+export interface TrainingPlanTemplate {
+  id: string;
+  name: string;
+  level: 'Iniciante' | 'Intermediário';
+  goalLabel: string;
+  weeks: number;
+  summary: string;
+  workouts: PlanWorkout[];
+}
+
+export interface TrainingPlanProgress {
+  activePlanId: string | null;
+  completedWorkoutIds: string[];
+  startedAt: string | null;
+}
+
+export interface GhostPacerData {
+  runId: string;
+  label: string;
+  distanceKm: number;
+  durationSeconds: number;
+  avgPaceMinKm: number;
+  splits: Split[];
+}
+
 export interface RunState {
   targetDistanceKm: number;
   targetDurationSeconds: number;
   targetPaceMinKm: number;
   mode: RunMode;
+  isFreeRun?: boolean;
+  workoutType?: WorkoutType;
+  workoutTitle?: string;
+  intervalSteps?: WorkoutStep[];
+  intervalConfig?: IntervalConfig | null;
+  planWorkoutId?: string | null;
+  ghostPacer?: GhostPacerData | null;
 
   elapsedSeconds: number;
   /** Tempo com movimento real detectado — base do ritmo médio e das calorias. */
@@ -57,6 +134,8 @@ export interface RunState {
   routePoints: RoutePoint[];
   /** Última posição aceita como real (âncora do cálculo de distância). */
   lastPosition: GeoPosition | null;
+  /** Último fix real recebido (<= 50 m) usado apenas para o marcador ao vivo no mapa. */
+  displayPosition?: GeoPosition | null;
   gpsAccuracy: number | null;
   gpsDegraded: boolean;
   /** Código do último erro do watchPosition (1=permissão, 2=indisponível, 3=timeout). */
@@ -95,6 +174,7 @@ export interface RunState {
 /** Corrida persistida no histórico local. */
 export interface RunRecord {
   id: string;
+  schemaVersion?: number;
   date: string;
   distanceKm: number;
   targetDistanceKm: number;
@@ -115,6 +195,14 @@ export interface RunRecord {
   elevationGainM: number;
   weather: WeatherSnapshot | null;
   locationLabel: string | null;
+  notes?: string;
+  feeling?: number | null;
+  workoutType?: WorkoutType;
+  workoutTitle?: string | null;
+  shoeId?: string | null;
+  isFreeRun?: boolean;
+  ghostRunId?: string | null;
+  source?: 'runova' | 'gpx';
 }
 
 export interface WeatherSnapshot {
@@ -173,6 +261,8 @@ export interface UserSettings {
   voiceMuted: boolean;
   units: UnitSystem;
   audioCuesKm: boolean;
+  weeklyGoalKm: number;
+  defaultShoeId: string | null;
 }
 
 export interface ActiveRunSnapshot {

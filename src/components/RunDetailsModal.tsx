@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import {
   X,
   Navigation,
@@ -10,6 +10,7 @@ import {
   MapPin,
   Download,
   Gamepad2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import {
   formatTime,
@@ -25,26 +26,33 @@ import { HeartRateChart } from './HeartRateChart';
 import { HeartRateZonesCard } from './HeartRateZonesCard';
 import { RouteMap } from './RouteMap';
 import { KmSplitsTable } from './KmSplitsTable';
+import { RunJournalSection } from './RunJournalSection';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { describeTerrain } from '../services/elevationService';
+import { shareOrDownloadCard } from '../services/shareCardService';
 import { downloadGpx } from '../utils/download';
-import type { RunRecord, UnitSystem } from '../types/domain';
+import type { RunRecord, ShoeRecord, UnitSystem } from '../types/domain';
 
 interface RunDetailsModalProps {
   run: RunRecord | null;
   allRuns?: RunRecord[];
+  shoes?: ShoeRecord[];
   units?: UnitSystem;
   maxHrBpm: number;
+  onUpdateRun?: (runId: string, patch: Partial<RunRecord>) => void;
   onClose: () => void;
 }
 
 function RunDetailsModalFn({
   run,
   allRuns = [],
+  shoes = [],
   units = 'metric',
   maxHrBpm,
+  onUpdateRun,
   onClose,
 }: RunDetailsModalProps) {
+  const [cardBusy, setCardBusy] = useState(false);
   const containerRef = useModalA11y(run !== null, onClose);
 
   if (!run) return null;
@@ -95,7 +103,7 @@ function RunDetailsModalFn({
             ) : (
               <Gamepad2 className="w-3 h-3 text-amber-400" aria-hidden="true" />
             )}
-            {run.mode === 'gps' ? 'GPS real' : 'Simulação'}
+            {run.mode === 'gps' ? 'GPS real' : 'Registro legado'}
           </span>
           {run.completedGoal && (
             <span className="px-2 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">
@@ -182,9 +190,22 @@ function RunDetailsModalFn({
           </div>
         </dl>
 
-        {routePoints.length >= 2 && (
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            disabled={cardBusy}
+            onClick={() => {
+              setCardBusy(true);
+              void shareOrDownloadCard(run, units).finally(() => setCardBusy(false));
+            }}
+            className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-[#ff6d2e]/15 border border-[#ff6d2e]/30 text-xs font-bold text-[#ffb800] hover:bg-[#ff6d2e]/25 transition-colors disabled:opacity-50"
+          >
+            <ImageIcon className="w-4 h-4" aria-hidden="true" />
+            {cardBusy ? 'Gerando…' : 'Compartilhar card'}
+          </button>
+          <button
+            type="button"
+            disabled={routePoints.length < 2}
             onClick={() =>
               downloadGpx(
                 routePoints,
@@ -193,12 +214,18 @@ function RunDetailsModalFn({
                 `runova-${run.id}.gpx`
               )
             }
-            className="w-full flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 hover:text-[#ffb800] transition-colors"
+            className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 hover:text-[#ffb800] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Download className="w-4 h-4" aria-hidden="true" />
-            Exportar rota em GPX
+            Exportar GPX
           </button>
-        )}
+        </div>
+
+        <RunJournalSection
+          run={run}
+          shoes={shoes}
+          onSave={onUpdateRun ? (patch) => onUpdateRun(run.id, patch) : undefined}
+        />
 
         {splits.length > 0 && <KmSplitsTable splits={splits} units={units} />}
 

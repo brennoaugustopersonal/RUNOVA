@@ -1,18 +1,33 @@
 import {
   calculatePace,
-  calculateSpeed,
   calculateCalories,
   calculateHaversineDistance,
 } from '../utils/calculations';
-import {
-  estimateHeartRate,
-  estimateCadence,
-  calculateInstantPaceFromSpeed,
-  resolveMaxHeartRate,
-} from './physioEstimation';
+import { calculateInstantPaceFromSpeed } from './physioEstimation';
 import { estimateGradeEffort } from './elevationService';
 import { getSettings } from './storageService';
-import type { GpsFixSample, HeartRateSample, RoutePoint, RunMode, RunState, Split } from '../types/domain';
+import type {
+  GhostPacerData,
+  GpsFixSample,
+  HeartRateSample,
+  IntervalConfig,
+  RoutePoint,
+  RunMode,
+  RunState,
+  Split,
+  WorkoutStep,
+  WorkoutType,
+} from '../types/domain';
+
+export interface RunStartOptions {
+  isFreeRun?: boolean;
+  workoutType?: WorkoutType;
+  workoutTitle?: string;
+  intervalSteps?: WorkoutStep[];
+  intervalConfig?: IntervalConfig | null;
+  planWorkoutId?: string | null;
+  ghostPacer?: GhostPacerData | null;
+}
 
 const MAX_LIVE_ROUTE_POINTS = 3000;
 
@@ -113,8 +128,6 @@ function capRoutePoints(points: RoutePoint[]): RoutePoint[] {
 
 interface PhysioProfile {
   weightKg: number;
-  maxHr: number;
-  restingHr: number;
 }
 
 function getProfile(): PhysioProfile {
@@ -122,11 +135,9 @@ function getProfile(): PhysioProfile {
     const settings = getSettings();
     return {
       weightKg: settings.weightKg || 72,
-      maxHr: resolveMaxHeartRate(settings.ageYears, settings.maxHrBpm),
-      restingHr: settings.restingHrBpm || 60,
     };
   } catch {
-    return { weightKg: 72, maxHr: 190, restingHr: 60 };
+    return { weightKg: 72 };
   }
 }
 
@@ -224,22 +235,35 @@ function positionalSlopeMps(
 export function createInitialRunState(
   targetDistanceKm = 2.1,
   targetDurationMinutes = 12,
-  mode: RunMode = 'simulation'
+  mode: RunMode = 'gps',
+  options?: RunStartOptions
 ): RunState {
-  const distance = Number(targetDistanceKm) > 0 ? Number(targetDistanceKm) : 2.1;
+  const isFreeRun = Boolean(options?.isFreeRun);
+  const distance = Number(targetDistanceKm) > 0 ? Number(targetDistanceKm) : isFreeRun ? 0 : 2.1;
   // Entradas inválidas (negativas/NaN) viram 1 minuto — nunca um ritmo-alvo
   // negativo, que envenenaria todos os cálculos derivados.
   const rawMinutes = Number(targetDurationMinutes);
   const minutes = Number.isFinite(rawMinutes) && rawMinutes >= 1 ? rawMinutes : 1;
-  const targetDurationSeconds = Math.max(60, minutes * 60);
-  const targetPace = minutes / distance;
-  const profile = getProfile();
+  const targetDurationSeconds = isFreeRun ? 0 : Math.max(60, minutes * 60);
+  const targetPace =
+    options?.ghostPacer?.avgPaceMinKm && options.ghostPacer.avgPaceMinKm > 0
+      ? options.ghostPacer.avgPaceMinKm
+      : distance > 0
+        ? minutes / distance
+        : 6.0;
 
   return {
     targetDistanceKm: distance,
     targetDurationSeconds,
     targetPaceMinKm: targetPace,
     mode,
+    isFreeRun,
+    workoutType: options?.workoutType ?? (isFreeRun ? 'free' : options?.intervalSteps?.length ? 'interval' : 'easy'),
+    workoutTitle: options?.workoutTitle,
+    intervalSteps: options?.intervalSteps,
+    intervalConfig: options?.intervalConfig ?? null,
+    planWorkoutId: options?.planWorkoutId ?? null,
+    ghostPacer: options?.ghostPacer ?? null,
 
     elapsedSeconds: 0,
     movingSeconds: 0,
@@ -252,11 +276,13 @@ export function createInitialRunState(
     calories: 0,
     progressPercent: 0,
 
-    heartRateBpm: estimateHeartRate(0, 0, profile.maxHr, profile.restingHr),
+    // Sem sensor real conectado, FC e cadência permanecem zeradas — nunca estimadas.
+    heartRateBpm: 0,
     cadenceSpm: 0,
 
     routePoints: [],
     lastPosition: null,
+    displayPosition: null,
     gpsAccuracy: null,
     gpsDegraded: false,
     isStationary: true,
@@ -282,90 +308,12 @@ export function createInitialRunState(
   };
 }
 
+/**
+ * Mantida apenas por compatibilidade de importação: o modo demo/simulado foi
+ * removido, portanto nenhum dado sintético é mais gerado.
+ */
 export function tickRunSimulation(state: RunState, deltaSeconds = 1): RunState {
-  if (state.status !== 'running') return state;
-
-  const profile = getProfile();
-  const effectiveDelta = deltaSeconds * (state.speedMultiplier || 1);
-  const newElapsed = state.elapsedSeconds + effectiveDelta;
-  const basePace = state.targetPaceMinKm || 5.7;
-
-  let newDistanceKm = state.currentDistanceKm;
-  let currentPace = state.currentPaceMinKm;
-
-  if (state.mode === 'simulation') {
-    const paceNoise = Math.sin(newElapsed / 8) * 0.15 + (Math.random() * 0.08 - 0.04);
-    currentPace = Math.max(3.0, basePace + paceNoise);
-    newDistanceKm += effectiveDelta / 60 / currentPace;
-  }
-
-  let isCompleted = false;
-  if (newDistanceKm >= state.targetDistanceKm) {
-    newDistanceKm = state.targetDistanceKm;
-    isCompleted = true;
-  }
-
-  // No simulador o corredor nunca para: tempo total == tempo em movimento.
-  const newMovingSeconds = state.mode === 'simulation' ? newElapsed : state.movingSeconds;
-
-  const avgPace = calculatePace(newDistanceKm, newMovingSeconds);
-  const speed = calculateSpeed(newDistanceKm, newMovingSeconds);
-  const gradeFactor = estimateGradeEffort(newDistanceKm, state.elevationGainM);
-  const calories = calculateCalories(newDistanceKm, newMovingSeconds, profile.weightKg, gradeFactor);
-  const progressPercent = Math.min(100, (newDistanceKm / state.targetDistanceKm) * 100);
-
-  const heartRateBpm = state.bluetoothHrConnected
-    ? state.heartRateBpm
-    : estimateHeartRate(speed, newMovingSeconds / 60, profile.maxHr, profile.restingHr);
-  const cadenceSpm = estimateCadence(speed);
-
-  // Rota sintética apenas no simulador — nunca contamina uma corrida por GPS.
-  let newRoutePoints = state.routePoints;
-  if (state.mode === 'simulation') {
-    const angle = (newElapsed / 180) * Math.PI;
-    const centerLat = -23.5874;
-    const centerLon = -46.6576;
-    const radius = 0.003 * (newDistanceKm + 0.1);
-    const simLat = centerLat + Math.cos(angle) * radius;
-    const simLon = centerLon + Math.sin(angle) * radius;
-    const lastPoint = newRoutePoints[newRoutePoints.length - 1];
-    const shouldAdd =
-      !lastPoint ||
-      Math.abs(simLat - lastPoint[0]) > 0.00005 ||
-      Math.abs(simLon - lastPoint[1]) > 0.00005;
-    if (shouldAdd) {
-      newRoutePoints = capRoutePoints([...newRoutePoints, [simLat, simLon]]);
-    }
-  }
-
-  const { newSplits, lastKmMarked } = computeSplits(
-    newDistanceKm,
-    state.currentDistanceKm,
-    newMovingSeconds,
-    state.splits,
-    state.lastKmMarked
-  );
-
-  return {
-    ...state,
-    elapsedSeconds: newElapsed,
-    movingSeconds: newMovingSeconds,
-    currentDistanceKm: newDistanceKm,
-    currentPaceMinKm: currentPace,
-    avgPaceMinKm: avgPace,
-    speedKmh: speed,
-    calories: Math.round(calories),
-    progressPercent,
-    heartRateBpm,
-    cadenceSpm,
-    isStationary: state.mode === 'simulation' ? false : state.isStationary,
-    heartRateHistory: appendHeartRateSample(state.heartRateHistory, newElapsed, heartRateBpm),
-    routePoints: newRoutePoints,
-    splits: newSplits,
-    lastKmMarked,
-    rollingPaces: pushRollingPace(state.rollingPaces, currentPace),
-    status: isCompleted ? 'completed' : 'running',
-  };
+  return tickGpsRun(state, deltaSeconds);
 }
 
 /**
@@ -382,9 +330,6 @@ export function tickGpsRun(state: RunState, deltaSeconds = 1, nowMs = Date.now()
   const newDistanceKm = state.currentDistanceKm;
 
   const isStationary = secondsSinceMovement(state.lastMovementTs, nowMs) > STATIONARY_AFTER_S;
-  // O tempo em movimento é contabilizado nos segmentos de deslocamento aceitos
-  // pelo processGpsUpdate. Somar tempo aqui desalinhava ritmo/distância e
-  // incluía até 15 s de parada após cada movimento.
   const newMovingSeconds = state.movingSeconds;
   const becameStationary = !state.isStationary && isStationary;
   const gpsReanchorPending =
@@ -397,13 +342,18 @@ export function tickGpsRun(state: RunState, deltaSeconds = 1, nowMs = Date.now()
   const gradeFactor = estimateGradeEffort(newDistanceKm, state.elevationGainM);
   const calories = calculateCalories(newDistanceKm, newMovingSeconds, profile.weightKg, gradeFactor);
   const progressPercent =
-    state.targetDistanceKm > 0
+    !state.isFreeRun && state.targetDistanceKm > 0
       ? Math.min(100, (newDistanceKm / state.targetDistanceKm) * 100)
-      : 0;
+      : state.targetDistanceKm > 0
+        ? Math.min(100, ((newDistanceKm % 5) / 5) * 100)
+        : 0;
 
-  const heartRateBpm = state.bluetoothHrConnected
-    ? state.heartRateBpm
-    : estimateHeartRate(speedKmh, newMovingSeconds / 60, profile.maxHr, profile.restingHr);
+  // Apenas registra FC quando há cinta Bluetooth real conectada.
+  const hasRealHr = state.bluetoothHrConnected && state.heartRateBpm > 0;
+  const heartRateBpm = hasRealHr ? state.heartRateBpm : 0;
+  const heartRateHistory = hasRealHr
+    ? appendHeartRateSample(state.heartRateHistory, newElapsed, heartRateBpm)
+    : state.heartRateHistory;
 
   const { newSplits, lastKmMarked } = computeSplits(
     newDistanceKm,
@@ -423,10 +373,10 @@ export function tickGpsRun(state: RunState, deltaSeconds = 1, nowMs = Date.now()
     calories: Math.round(calories),
     progressPercent,
     heartRateBpm,
-    cadenceSpm: estimateCadence(speedKmh),
+    cadenceSpm: 0,
     isStationary,
     gpsReanchorPending,
-    heartRateHistory: appendHeartRateSample(state.heartRateHistory, newElapsed, heartRateBpm),
+    heartRateHistory,
     splits: newSplits,
     lastKmMarked,
     status: 'running',
@@ -480,6 +430,11 @@ export function processGpsUpdate(
     accuracy != null && Number.isFinite(accuracy) && accuracy > 0 ? accuracy : ASSUMED_ACCURACY_M;
   const usableForDistance = acc <= GPS_ACCURACY_FOR_DISTANCE_M;
   const fixCount = usableForDistance ? state.gpsFixCount + 1 : state.gpsFixCount;
+  const liveDisplayPosition = {
+    lat: latitude,
+    lon: longitude,
+    accuracy: Math.round(acc),
+  };
 
   const rawFix: GpsFixSample = { lat: latitude, lon: longitude, timestamp: nowTs };
   const windowBeforeAnchor = usableForDistance
@@ -499,8 +454,8 @@ export function processGpsUpdate(
       ) * 1000
     : 0;
 
-  // O portão cresce com a incerteza do fix. A mediana já removeu picos
-  // isolados; este portão descarta o deslocamento ainda indistinguível de ruído.
+  // O portão cresce com a incerteza do fix para bloquear jitter estacionário.
+  // Enquanto isso, displayPosition já move o pino no mapa ao vivo.
   const moveGateM = Math.max(MIN_GPS_MOVE_M, acc * 0.8);
   const noiseFloorM = Math.max(4, acc * 0.35);
   const derivedKmh = deltaSec > 0 && movedM > 0 ? movedM / 1000 / (deltaSec / 3600) : 0;
@@ -527,10 +482,6 @@ export function processGpsUpdate(
     derivedKmh <= MAX_PLAUSIBLE_SPEED_KMH &&
     positionalEvidence &&
     dopplerSaysMoving;
-  // Ao parar, a mediana ainda pode estar carregando os últimos metros reais.
-  // Se havia evidência recente de movimento, fechamos esse segmento na transição
-  // para estacionário; sem isso a cauda filtrada seria contada depois como se
-  // a pausa inteira tivesse sido percorrida.
   const closingPendingMovement =
     !movementAccepted &&
     mustReanchor &&
@@ -541,9 +492,6 @@ export function processGpsUpdate(
   const addedKm = accepted ? movedM / 1000 : 0;
   const newDistanceKm = state.currentDistanceKm + addedKm;
 
-  // Enquanto tudo indica ruído estacionário, a âncora acompanha a posição
-  // filtrada sem somar distância. Isso impede que o tempo parado entre no
-  // denominador/intervalo do próximo segmento de movimento.
   const stationaryNoiseReanchor =
     state.isStationary &&
     state.lastMovementTs != null &&
@@ -560,36 +508,22 @@ export function processGpsUpdate(
   const warmupAnchoring = usableForDistance && (state.lastPosition == null || !warmedUp);
   const anchorMoves =
     usableForDistance && (accepted || warmupAnchoring || mustReanchor || canSilentlyReanchor);
-  // No fechamento de cauda o ponto filtrado ainda está atrasado; a âncora
-  // futura precisa ser o fix atual (já parado), não a mediana defasada.
   const anchorFix = closingPendingMovement ? rawFix : filteredFix;
   const lastPosition = anchorMoves
     ? { lat: anchorFix.lat, lon: anchorFix.lon }
     : state.lastPosition;
   const anchorTimestamp = anchorMoves ? anchorFix.timestamp : state.lastGpsTimestamp;
-  // Ao reancorar ruído estacionário precisamos manter o histórico curto;
-  // sem ele a regressão nunca acumula evidência suficiente e a âncora passa
-  // a "perseguir" quem começou a correr. Ao aceitar movimento ou reancorar
-  // após uma parada, descartamos o trecho anterior para não medir para trás.
   const gpsPositionWindow = accepted || mustReanchor
     ? windowBeforeAnchor.filter((fix) => fix.timestamp >= filteredFix.timestamp)
     : windowBeforeAnchor;
 
-  // Depois de uma parada/perda de sinal, o primeiro fix bom só reancora. Isso
-  // descarta o intervalo desconhecido em vez de transformar pausa em distância
-  // ou em tempo de movimento retroativo.
   const gpsReanchorPending = state.gpsReanchorPending === true ? !anchorMoves : false;
 
-  // Evidência positional ou Doppler evita falso "parado" enquanto o
-  // deslocamento ainda está acumulando para vencer o portão. O fechamento de
-  // cauda ao parar não renova este timestamp — ele representa movimento atual.
   const positionalMovementNow = positionalEvidence && movedM >= moveGateM;
   const lastMovementTs =
     movementAccepted || dopplerMoving || positionalMovementNow ? nowTs : state.lastMovementTs;
   const isStationary = secondsSinceMovement(lastMovementTs, nowTs) > STATIONARY_AFTER_S;
 
-  // A rota registra apenas deslocamentos aceitos (e o ponto de partida),
-  // mantendo o traçado do mapa livre do zigue-zague de jitter.
   const isFirstPoint = state.routePoints.length === 0 && anchorMoves;
   const newRoutePoints =
     accepted || isFirstPoint
@@ -610,9 +544,6 @@ export function processGpsUpdate(
         : instantPace;
   }
 
-  // Distância e tempo em movimento nascem do mesmo segmento aceito. Sem isso,
-  // a distância acumulada durante a janela de confirmação aparecia sem o tempo
-  // correspondente (ou a parada aparecia no tempo), gerando ritmo inconsistente.
   const segmentEndTs = closingPendingMovement
     ? Math.min(filteredFix.timestamp, state.lastMovementTs ?? filteredFix.timestamp)
     : filteredFix.timestamp;
@@ -624,14 +555,17 @@ export function processGpsUpdate(
   const gradeFactor = estimateGradeEffort(newDistanceKm, state.elevationGainM);
   const calories = calculateCalories(newDistanceKm, movingSeconds, profile.weightKg, gradeFactor);
   const progressPercent =
-    state.targetDistanceKm > 0
+    !state.isFreeRun && state.targetDistanceKm > 0
       ? Math.min(100, (newDistanceKm / state.targetDistanceKm) * 100)
-      : 0;
-  const isCompleted = state.targetDistanceKm > 0 && newDistanceKm >= state.targetDistanceKm;
+      : Math.min(100, ((newDistanceKm % 5) / 5) * 100);
+  const isCompleted =
+    !state.isFreeRun && state.targetDistanceKm > 0 && newDistanceKm >= state.targetDistanceKm;
 
-  const heartRateBpm = state.bluetoothHrConnected
-    ? state.heartRateBpm
-    : estimateHeartRate(speedKmh, movingSeconds / 60, profile.maxHr, profile.restingHr);
+  const hasRealHr = state.bluetoothHrConnected && state.heartRateBpm > 0;
+  const heartRateBpm = hasRealHr ? state.heartRateBpm : 0;
+  const heartRateHistory = hasRealHr
+    ? appendHeartRateSample(state.heartRateHistory, state.elapsedSeconds, heartRateBpm)
+    : state.heartRateHistory;
 
   const { newSplits, lastKmMarked } = computeSplits(
     newDistanceKm,
@@ -658,9 +592,10 @@ export function processGpsUpdate(
     lastMovementTs,
     gpsReanchorPending,
     heartRateBpm,
-    cadenceSpm: estimateCadence(speedKmh),
-    heartRateHistory: appendHeartRateSample(state.heartRateHistory, state.elapsedSeconds, heartRateBpm),
+    cadenceSpm: 0,
+    heartRateHistory,
     lastPosition,
+    displayPosition: liveDisplayPosition,
     lastGpsTimestamp: anchorTimestamp,
     gpsPositionWindow,
     routePoints: newRoutePoints,
