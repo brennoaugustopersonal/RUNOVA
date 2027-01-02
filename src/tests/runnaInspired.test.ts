@@ -303,9 +303,13 @@ describe('exportação GPX incremental', () => {
     expect(exportedBlob).not.toBeNull();
     const text = await exportedBlob!.text();
     expect(text).toContain('<time>2027-01-01T10:00:01.000Z</time>');
-    expect(text).toContain('<hr>150</hr>');
-    expect(text).toContain('<speed>3.00</speed>');
-    expect(text).toContain('<accuracy>8.0</accuracy>');
+    const xml = new DOMParser().parseFromString(text, 'application/xml');
+    expect(xml.querySelector('parsererror')).toBeNull();
+    expect(text).toContain('<gpxtpx:hr>150</gpxtpx:hr>');
+    expect(text).toContain('<gpxtpx:speed>3.00</gpxtpx:speed>');
+    expect(text).toContain('<runova:accuracy>8.0</runova:accuracy>');
+    expect(text).toContain('xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"');
+    expect(text).toContain('xmlns:runova="https://runova.app/gpx/1"');
 
     createUrl.mockRestore();
     revokeUrl.mockRestore();

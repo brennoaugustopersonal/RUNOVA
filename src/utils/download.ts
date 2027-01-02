@@ -107,13 +107,27 @@ export function downloadGpx(
               return diff < Math.abs(best.timestampMs - (point.timestampMs ?? 0)) ? sample : best;
             }, null)
           : null;
-      const extensionLines: string[] = [];
-      if (nearestHr) extensionLines.push(`          <hr>${Math.round(nearestHr.value)}</hr>`);
+      const trackPointLines: string[] = [];
+      if (nearestHr) {
+        trackPointLines.push(`            <gpxtpx:hr>${Math.round(nearestHr.value)}</gpxtpx:hr>`);
+      }
       if ((point.speedMps ?? 0) > 0) {
-        extensionLines.push(`          <speed>${Number(point.speedMps).toFixed(2)}</speed>`);
+        trackPointLines.push(`            <gpxtpx:speed>${Number(point.speedMps).toFixed(2)}</gpxtpx:speed>`);
+      }
+      const extensionLines: string[] = [];
+      if (trackPointLines.length > 0) {
+        extensionLines.push(
+          '          <gpxtpx:TrackPointExtension>',
+          ...trackPointLines,
+          '          </gpxtpx:TrackPointExtension>'
+        );
       }
       if (point.accuracyM != null) {
-        extensionLines.push(`          <accuracy>${Number(point.accuracyM).toFixed(1)}</accuracy>`);
+        extensionLines.push(
+          '          <runova:RunovaPointExtension>',
+          `            <runova:accuracy>${Number(point.accuracyM).toFixed(1)}</runova:accuracy>`,
+          '          </runova:RunovaPointExtension>'
+        );
       }
       if (extensionLines.length > 0) {
         lines.push('        <extensions>', ...extensionLines, '        </extensions>');
@@ -124,7 +138,7 @@ export function downloadGpx(
     .join('\n');
 
   const gpx = `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="RUNOVA" xmlns="http://www.topografix.com/GPX/1/1">
+<gpx version="1.1" creator="RUNOVA" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1" xmlns:runova="https://runova.app/gpx/1">
   <metadata>
     <name>${safeName}</name>
     <time>${time}</time>
