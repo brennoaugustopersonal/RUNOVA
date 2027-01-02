@@ -365,13 +365,15 @@ export function getPlanProgress(): TrainingPlanProgress {
 function progressWithActivatedPlan(
   current: TrainingPlanProgress,
   planId: string,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  restart = false
 ): TrainingPlanProgress {
   const planStartedAt = { ...(current.planStartedAt || {}) };
   // Migra o formato antigo antes de trocar de plano; senão a data original se perde.
   if (current.activePlanId && current.startedAt && !planStartedAt[current.activePlanId]) {
     planStartedAt[current.activePlanId] = current.startedAt;
   }
+  if (restart) delete planStartedAt[planId];
   const startedAt = planStartedAt[planId] ?? nowIso;
   planStartedAt[planId] = startedAt;
   return {
@@ -385,9 +387,10 @@ function progressWithActivatedPlan(
 export function activateTrainingPlan(
   current: TrainingPlanProgress,
   planId: string,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  restart = false
 ): TrainingPlanProgress {
-  return savePlanProgress(progressWithActivatedPlan(current, planId, nowIso));
+  return savePlanProgress(progressWithActivatedPlan(current, planId, nowIso, restart));
 }
 
 export function savePlanProgress(progress: TrainingPlanProgress): TrainingPlanProgress {

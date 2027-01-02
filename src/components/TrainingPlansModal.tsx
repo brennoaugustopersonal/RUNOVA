@@ -88,7 +88,7 @@ export function TrainingPlansModal({
     setPlans(getAllTrainingPlans());
     setSelectedPlanId(plan.id);
     setShowGenerator(false);
-    const next = activateTrainingPlan(progress, plan.id);
+    const next = activateTrainingPlan(progress, plan.id, new Date().toISOString(), true);
     setProgress(next);
   };
 
