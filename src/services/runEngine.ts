@@ -359,6 +359,29 @@ function windowDirectionalCoherence(fixes: GpsFixSample[]): number {
   return pathM > 0 ? netM / pathM : 0;
 }
 
+function windowHasStopEvidence(fixes: GpsFixSample[], accuracyM: number): boolean {
+  if (fixes.some((fix) => fix.speedMps != null && fix.speedMps * 3.6 < MIN_GPS_SPEED_KMH)) {
+    return true;
+  }
+  if (fixes.length < MIN_WINDOW_FIXES) return false;
+
+  // Uma retomada após parada tem a parte inicial da janela quase parada e a
+  // parte final deslocando-se. Movimento contínuo distribui o deslocamento ao
+  // longo da janela inteira, mesmo quando cada passo é menor que o ruído do GPS.
+  const middleIndex = Math.floor((fixes.length - 1) / 2);
+  const first = fixes[0];
+  const middle = fixes[middleIndex];
+  const last = fixes[fixes.length - 1];
+  const spanSeconds = (last.timestamp - first.timestamp) / 1000;
+  if (spanSeconds < MIN_WINDOW_SPAN_S) return false;
+  const noiseFloorM = Math.max(1, accuracyM * 0.3);
+  const earlyDistanceM =
+    calculateHaversineDistance(first.lat, first.lon, middle.lat, middle.lon) * 1000;
+  const totalDistanceM =
+    calculateHaversineDistance(first.lat, first.lon, last.lat, last.lon) * 1000;
+  return earlyDistanceM < noiseFloorM && earlyDistanceM < totalDistanceM * 0.25;
+}
+
 /**
  * Regressão da projeção dos fixes na direção atual. Ruído de GPS oscila em
  * torno de zero; deslocamento real produz inclinação positiva sustentada.
@@ -645,7 +668,12 @@ export function processGpsUpdate(
     accuracy: Math.round(acc),
   };
 
-  const rawFix: GpsFixSample = { lat: latitude, lon: longitude, timestamp: nowTs };
+  const rawFix: GpsFixSample = {
+    lat: latitude,
+    lon: longitude,
+    timestamp: nowTs,
+    speedMps: speedMps != null && Number.isFinite(speedMps) ? speedMps : null,
+  };
   const windowBeforeAnchor = usableForDistance
     ? [...(state.gpsPositionWindow || []), rawFix].slice(-GPS_WINDOW_SIZE)
     : [];
@@ -698,7 +726,7 @@ export function processGpsUpdate(
     directionalCoherence >= STATIONARY_NOISE_COHERENCE &&
     (slopeEvidence || catchupEvidence);
   const dopplerSaysMoving =
-    dopplerKmh == null || dopplerKmh >= MIN_GPS_SPEED_KMH || catchupEvidence;
+    dopplerKmh == null || dopplerKmh >= MIN_GPS_SPEED_KMH;
   const mustReanchor = state.gpsReanchorPending === true;
 
   const movementAccepted =
@@ -719,7 +747,9 @@ export function processGpsUpdate(
   // GPS são tratados como ruído e a âncora acompanha a posição parada. Isso
   // evita tanto jitter quanto tempo parado herdado na próxima retomada.
   const slowNoiseReanchor =
-    slopeKmh < MIN_GPS_SPEED_KMH && movedM < Math.max(acc, moveGateM);
+    state.lastMovementTs != null &&
+    slopeKmh < MIN_GPS_SPEED_KMH &&
+    movedM < Math.max(acc, moveGateM);
   const canSilentlyReanchor =
     usableForDistance &&
     state.lastPosition != null &&
@@ -771,8 +801,11 @@ export function processGpsUpdate(
       : 0;
   // Pequenas variações de meio segundo são artefato da mediana; lacunas
   // maiores indicam uma parada/perda de evidência anterior à retomada.
+  const stopEvidence = windowHasStopEvidence(windowBeforeAnchor, acc);
   const interruptionSeconds =
-    elapsedSinceMovement > MOVEMENT_INTERRUPTION_GRACE_S ? Math.max(0, elapsedSinceMovement - freshSegmentSeconds) : 0;
+    elapsedSinceMovement > MOVEMENT_INTERRUPTION_GRACE_S && stopEvidence
+      ? Math.max(0, elapsedSinceMovement - freshSegmentSeconds)
+      : 0;
   const segmentSeconds = movementAccepted
     ? Math.max(0, anchorSegmentSeconds - interruptionSeconds)
     : 0;

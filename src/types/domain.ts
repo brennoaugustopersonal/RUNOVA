@@ -34,6 +34,7 @@ export interface GpsFixSample {
   lat: number;
   lon: number;
   timestamp: number;
+  speedMps?: number | null;
 }
 
 /** Waypoint incremental da trilha, inclusive rejeições úteis para auditoria. */

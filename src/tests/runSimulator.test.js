@@ -498,6 +498,49 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
     expect(addedMeters / addedMovingSeconds).toBeLessThan(6);
   });
 
+  it('não desconta latência de aceite como parada em movimento contínuo', () => {
+    let state = {
+      ...createInitialRunState(10, 60, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    for (let i = 0; i < 80; i++) {
+      state = processGpsUpdate(state, -5.5264 + i * 0.000018, -47.4917, 15, i * 1000, null) ?? state;
+      state = tickGpsRun(state, 1, i * 1000);
+    }
+
+    const speedMps = (state.currentDistanceKm * 1000) / state.movingSeconds;
+    expect(state.movingSeconds).toBeGreaterThan(65);
+    expect(speedMps).toBeGreaterThan(1.7);
+    expect(speedMps).toBeLessThan(2.3);
+  });
+
+  it('não aceita deriva direcional quando o Doppler informa parada', () => {
+    const baseLat = -5.5264;
+    const baseLon = -47.4917;
+    const stepLat = 0.000045;
+    const latAt = (index) => baseLat + index * stepLat;
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    const feed = (index, latitude, speed) => {
+      state = processGpsUpdate(state, latitude, baseLon, 3, index * 1000, speed) ?? state;
+      state = tickGpsRun(state, 1, index * 1000);
+    };
+
+    for (let i = 0; i < 60; i++) feed(i, latAt(i), null);
+    const distanceBeforeDrift = state.currentDistanceKm;
+    for (let i = 60; i < 70; i++) {
+      feed(i, latAt(59) + (i - 59) * 0.000009, 0);
+    }
+
+    expect(state.currentDistanceKm).toBe(distanceBeforeDrift);
+  });
+
   it('mede a velocidade desde a âncora, não desde o último fix descartado', () => {
     let state = {
       ...createInitialRunState(5, 30, 'gps'),
