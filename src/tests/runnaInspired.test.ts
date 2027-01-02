@@ -63,6 +63,7 @@ describe('motor de ritmo inspirado no Runna', () => {
       lastGpsTimestamp: 0,
       lastGpsFixTs: 0,
       gpsFixCount: 3,
+      pausedAccumMs: 5000,
     };
     expect(state.waitingForMotion).toBe(true);
 
@@ -74,6 +75,7 @@ describe('motor de ritmo inspirado no Runna', () => {
     expect(state.waitingForMotion).toBe(false);
     expect(state.pauseEvents?.some((event) => event.type === 'start_on_motion')).toBe(true);
     expect(state.startedAt).toBeGreaterThan(0);
+    expect(state.pausedAccumMs).toBe(0);
   });
 });
 

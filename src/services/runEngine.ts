@@ -899,6 +899,7 @@ export function processGpsUpdate(
     pauseEvents,
     waitingForMotion,
     startedAt: startedByMotion ? nowTs : state.startedAt,
+    pausedAccumMs: startedByMotion ? 0 : state.pausedAccumMs,
     lastPosition,
     displayPosition: liveDisplayPosition,
     lastGpsTimestamp: anchorTimestamp,
