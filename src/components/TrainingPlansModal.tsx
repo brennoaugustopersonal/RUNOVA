@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { X, CalendarCheck2, CheckCircle2, Circle, Play, ChevronRight, Wand2, RefreshCcw } from 'lucide-react';
 import { useModalA11y } from '../hooks/useModalA11y';
+import { ConfirmDialog } from './ConfirmDialog';
 import {
   TRAINING_PLANS,
   activateTrainingPlan,
@@ -55,6 +56,7 @@ export function TrainingPlansModal({
       ? activeId
       : TRAINING_PLANS[0].id;
   });
+  const [pendingGeneratedPlan, setPendingGeneratedPlan] = useState<TrainingPlanTemplate | null>(null);
 
   if (!isOpen) return null;
 
@@ -82,14 +84,28 @@ export function TrainingPlansModal({
   };
 
 
-  const handleGeneratePlan = () => {
-    const plan = generateTrainingPlan(generatorInput);
+  const commitGeneratedPlan = (plan: TrainingPlanTemplate) => {
     saveGeneratedPlan(plan);
     setPlans(getAllTrainingPlans());
     setSelectedPlanId(plan.id);
     setShowGenerator(false);
     const next = activateTrainingPlan(progress, plan.id, new Date().toISOString(), true);
     setProgress(next);
+  };
+
+  const handleGeneratePlan = () => {
+    const plan = generateTrainingPlan(generatorInput);
+    if (plans.some((existing) => existing.id === plan.id && existing.source === 'generated')) {
+      setPendingGeneratedPlan(plan);
+      return;
+    }
+    commitGeneratedPlan(plan);
+  };
+
+  const confirmGeneratedPlan = () => {
+    if (!pendingGeneratedPlan) return;
+    setPendingGeneratedPlan(null);
+    commitGeneratedPlan(pendingGeneratedPlan);
   };
 
   const handleAdaptPlan = () => {
@@ -466,6 +482,15 @@ export function TrainingPlansModal({
           ))}
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={pendingGeneratedPlan != null}
+        title="Substituir plano gerado?"
+        message="Gerar com os mesmos dados substitui o plano atual, reinicia a data de início e apaga os treinos concluídos desse plano."
+        confirmLabel="Substituir e reiniciar"
+        onConfirm={confirmGeneratedPlan}
+        onCancel={() => setPendingGeneratedPlan(null)}
+      />
     </div>
   );
 }
