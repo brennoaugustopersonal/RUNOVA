@@ -302,6 +302,13 @@ function AppContent() {
   } = useActiveRun(handleRunCompleted);
   // Fonte única: estado do hook (useActiveRun:357). Sem clobber de onDisconnect.
   const bluetoothConnected = runState?.bluetoothHrConnected ?? false;
+  const activeRunRef = useRef(runState);
+  const countdownVisibleRef = useRef(showCountdown);
+
+  useEffect(() => {
+    activeRunRef.current = runState;
+    countdownVisibleRef.current = showCountdown;
+  }, [runState, showCountdown]);
 
   const handleOpenSetup = useCallback(() => setIsSetupOpen(true), []);
   const handleCloseSetup = useCallback(() => setIsSetupOpen(false), []);
@@ -339,6 +346,9 @@ function AppContent() {
   const handleStartPlanWorkout = useCallback(
     (workout: PlanWorkout) => {
       const startWorkout = (finalWorkout: PlanWorkout) => {
+        // A adaptação climática é assíncrona; se outra corrida/contagem começou
+        // nesse intervalo, a resposta atrasada não pode substituir a sessão atual.
+        if (activeRunRef.current || countdownVisibleRef.current) return;
         const intervalSteps = finalWorkout.intervalConfig
           ? buildWorkoutSteps(finalWorkout.intervalConfig)
           : undefined;
