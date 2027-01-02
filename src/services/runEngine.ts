@@ -83,6 +83,7 @@ const SPEED_WINDOW_MS = 40_000;
 const SPEED_HOLD_MS = 3_000;
 const SPEED_ZERO_MS = 7_000;
 const SPEED_EMISSION_INTERVAL_MS = 3_500;
+const GPS_FIX_CONTINUITY_MS = 5_000;
 const MIN_SPEED_FOR_FEEDBACK_MPS = 0.37;
 
 interface SplitResult {
@@ -640,6 +641,40 @@ export function processGpsUpdate(
   };
 
   const rawFix: GpsFixSample = { lat: latitude, lon: longitude, timestamp: nowTs };
+  const continuityBroken =
+    usableForDistance &&
+    state.lastGpsFixTs != null &&
+    nowTs - state.lastGpsFixTs > GPS_FIX_CONTINUITY_MS;
+
+  // Sem fixes frescos não há evidência do percurso durante a lacuna. Reancorar
+  // evita tanto o salto de distância quanto a contagem da lacuna como movimento.
+  if (continuityBroken) {
+    return {
+      ...state,
+      gpsAccuracy: Math.round(acc),
+      gpsDegraded: false,
+      gpsErrorCode: null,
+      gpsErrorMessage: null,
+      gpsFixCount: 1,
+      isStationary: true,
+      speedKmh: 0,
+      currentPaceMinKm: 0,
+      currentSpeedMps: 0,
+      paceBand: 'unknown',
+      gpsReanchorPending: false,
+      lastPosition: { lat: latitude, lon: longitude },
+      displayPosition: liveDisplayPosition,
+      lastGpsTimestamp: nowTs,
+      lastGpsFixTs: nowTs,
+      gpsPositionWindow: [rawFix],
+      speedEvidence: pruneSpeedEvidence(state.speedEvidence, nowTs),
+      waypoints: appendTrackWaypoint(
+        state.waypoints,
+        buildTrackWaypoint(state, rawFix, Math.round(acc), true)
+      ),
+    };
+  }
+
   const windowBeforeAnchor = usableForDistance
     ? [...(state.gpsPositionWindow || []), rawFix].slice(-GPS_WINDOW_SIZE)
     : [];
@@ -742,10 +777,22 @@ export function processGpsUpdate(
       ? capRoutePoints([...state.routePoints, [filteredFix.lat, filteredFix.lon] as RoutePoint])
       : state.routePoints;
 
-  const movementEvidenceNow =
-    movementAccepted || (usableForDistance && positionalEvidence && dopplerSaysMoving);
-  const segmentSeconds = movementEvidenceNow
-    ? Math.max(0, (rawFix.timestamp - (state.lastGpsFixTs ?? rawFix.timestamp)) / 1000)
+  // Distância e tempo precisam medir o mesmo segmento: da âncora anterior até
+  // a posição mediana atual. A exceção é a retomada após parada: a âncora pode
+  // ser antiga/mediana, então contar a lacuna inteira transformaria tempo parado
+  // em tempo de corrida. Nesse caso usamos apenas a evidência fresca do novo fix.
+  const anchorSegmentSeconds =
+    movementAccepted && state.lastGpsTimestamp != null
+      ? Math.max(0, (filteredFix.timestamp - state.lastGpsTimestamp) / 1000)
+      : 0;
+  const freshSegmentSeconds =
+    movementAccepted && state.lastGpsFixTs != null
+      ? Math.max(0, (rawFix.timestamp - state.lastGpsFixTs) / 1000)
+      : 0;
+  const segmentSeconds = movementAccepted
+    ? state.isStationary
+      ? Math.min(anchorSegmentSeconds, freshSegmentSeconds)
+      : anchorSegmentSeconds
     : 0;
   const movingSeconds = state.movingSeconds + segmentSeconds;
 

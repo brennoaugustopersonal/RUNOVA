@@ -55,6 +55,55 @@ describe('motor de ritmo inspirado no Runna', () => {
     expect(state.paceBand).not.toBeUndefined();
   });
 
+  it('tempo em movimento só avança no mesmo segmento que gera distância', () => {
+    let state: RunState = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running' as const,
+      lastPosition: { lat: -23.587, lon: -46.657 },
+      lastGpsTimestamp: 0,
+      lastGpsFixTs: 0,
+      gpsFixCount: 3,
+    };
+
+    for (let i = 1; i <= 12; i++) {
+      const next =
+        processGpsUpdate(state, -23.587 + i * 0.000027, -46.657, 8, i * 500, 3) ?? state;
+      if (next.currentDistanceKm === state.currentDistanceKm) {
+        expect(next.movingSeconds).toBe(state.movingSeconds);
+      } else {
+        expect(next.movingSeconds).toBeGreaterThan(state.movingSeconds);
+      }
+      state = next;
+    }
+  });
+
+  it('lacuna de GPS reancora sem contar salto como distância ou movimento', () => {
+    let state: RunState = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running' as const,
+      lastPosition: { lat: -23.587, lon: -46.657 },
+      lastGpsTimestamp: 0,
+      lastGpsFixTs: 0,
+      lastMovementTs: 0,
+      gpsFixCount: 3,
+      movingSeconds: 10,
+    };
+
+    const afterGap =
+      processGpsUpdate(state, -23.586, -46.657, 8, 10_000, 3) ?? state;
+    expect(afterGap.currentDistanceKm).toBe(0);
+    expect(afterGap.movingSeconds).toBe(10);
+    expect(afterGap.lastPosition?.lat).toBeCloseTo(-23.586, 6);
+    expect(afterGap.gpsFixCount).toBe(1);
+
+    state = afterGap;
+    for (let i = 1; i <= 8; i++) {
+      state =
+        processGpsUpdate(state, -23.586 + i * 0.000027, -46.657, 8, 10_000 + i * 1000, 3) ?? state;
+    }
+    expect(state.currentDistanceKm).toBeGreaterThan(0);
+  });
+
   it('início por movimento aguarda deslocamento real e registra evento', () => {
     let state: RunState = {
       ...createInitialRunState(5, 30, 'gps', { startOnMotion: true }),
