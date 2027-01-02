@@ -379,6 +379,9 @@ function progressWithActivatedPlan(
   return {
     ...current,
     activePlanId: planId,
+    completedWorkoutIds: restart
+      ? current.completedWorkoutIds.filter((id) => !id.startsWith(`${planId}-`))
+      : current.completedWorkoutIds,
     startedAt,
     planStartedAt,
   };

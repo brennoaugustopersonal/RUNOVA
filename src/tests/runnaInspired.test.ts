@@ -210,11 +210,17 @@ describe('planejamento local', () => {
   it('regenerar o mesmo plano reinicia a data de início', () => {
     const oldStart = '2026-12-01T10:00:00.000Z';
     const newStart = '2027-01-10T10:00:00.000Z';
-    const first = activateTrainingPlan({ ...DEFAULT_PLAN_PROGRESS }, 'plan-a', oldStart);
+    const first = activateTrainingPlan(
+      { ...DEFAULT_PLAN_PROGRESS, completedWorkoutIds: ['plan-a-w1d1-0', 'plan-b-w1d1-0'] },
+      'plan-a',
+      oldStart
+    );
     const regenerated = activateTrainingPlan(first, 'plan-a', newStart, true);
 
     expect(regenerated.startedAt).toBe(newStart);
     expect(regenerated.planStartedAt?.['plan-a']).toBe(newStart);
+    expect(regenerated.completedWorkoutIds).not.toContain('plan-a-w1d1-0');
+    expect(regenerated.completedWorkoutIds).toContain('plan-b-w1d1-0');
   });
 
   it('adaptação usa a data do próprio plano, não a do plano ativo atual', () => {
