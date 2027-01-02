@@ -57,6 +57,12 @@ const ASSUMED_ACCURACY_M = 20;
 const GPS_WINDOW_SIZE = 5;
 const MIN_WINDOW_FIXES = 3;
 const MIN_WINDOW_SPAN_S = 2;
+/** Coerência alta indica catch-up real da mediana; jitter estacionário oscila. */
+const CATCHUP_DIRECTIONAL_COHERENCE = 0.75;
+/** Abaixo disso o padrão é esparso o bastante para ser tratado como ruído parado. */
+const STATIONARY_NOISE_COHERENCE = 0.35;
+/** Variações menores são artefato do timestamp mediano, não uma interrupção real. */
+const MOVEMENT_INTERRUPTION_GRACE_S = 3;
 
 /**
  * Limites de confiabilidade para ritmo/velocidade médios.
@@ -677,12 +683,22 @@ export function processGpsUpdate(
 
   const warmedUp = fixCount > GPS_WARMUP_FIXES && state.lastPosition != null;
   const dopplerMoving = dopplerKmh != null && dopplerKmh >= MIN_GPS_SPEED_KMH;
-  const dopplerSaysMoving = dopplerKmh == null || dopplerKmh >= MIN_GPS_SPEED_KMH;
+  const directionalCoherence = windowDirectionalCoherence(windowBeforeAnchor);
+  const slopeEvidence =
+    slopeKmh >= MIN_GPS_SPEED_KMH && slopeKmh <= MAX_PLAUSIBLE_SPEED_KMH;
+  const recentlyMoving =
+    state.lastMovementTs != null && nowTs - state.lastMovementTs <= STATIONARY_AFTER_S * 1000;
+  const catchupEvidence =
+    recentlyMoving &&
+    directionalCoherence >= CATCHUP_DIRECTIONAL_COHERENCE &&
+    movedM >= moveGateM &&
+    derivedKmh <= MAX_PLAUSIBLE_SPEED_KMH;
   const positionalEvidence =
     windowBeforeAnchor.length >= MIN_WINDOW_FIXES &&
-    slopeKmh >= MIN_GPS_SPEED_KMH &&
-    slopeKmh <= MAX_PLAUSIBLE_SPEED_KMH &&
-    windowDirectionalCoherence(windowBeforeAnchor) >= 0.35;
+    directionalCoherence >= STATIONARY_NOISE_COHERENCE &&
+    (slopeEvidence || catchupEvidence);
+  const dopplerSaysMoving =
+    dopplerKmh == null || dopplerKmh >= MIN_GPS_SPEED_KMH || catchupEvidence;
   const mustReanchor = state.gpsReanchorPending === true;
 
   const movementAccepted =
@@ -710,7 +726,7 @@ export function processGpsUpdate(
     !accepted &&
     !dopplerMoving &&
     slopeKmh < MIN_GPS_SPEED_KMH &&
-    (movedM < noiseFloorM || slowNoiseReanchor);
+    (movedM < noiseFloorM || (slowNoiseReanchor && directionalCoherence < STATIONARY_NOISE_COHERENCE));
 
   const warmupAnchoring = usableForDistance && (state.lastPosition == null || !warmedUp);
   const anchorMoves =
@@ -728,9 +744,7 @@ export function processGpsUpdate(
 
   const gpsReanchorPending = state.gpsReanchorPending === true ? !anchorMoves : false;
 
-  const positionalMovementNow = positionalEvidence && movedM >= moveGateM;
-  const lastMovementTs =
-    movementAccepted || dopplerMoving || positionalMovementNow ? nowTs : state.lastMovementTs;
+  const lastMovementTs = movementAccepted || dopplerMoving ? nowTs : state.lastMovementTs;
   const isStationary = secondsSinceMovement(lastMovementTs, nowTs) > STATIONARY_AFTER_S;
 
   const isFirstPoint = state.routePoints.length === 0 && anchorMoves;
@@ -739,13 +753,29 @@ export function processGpsUpdate(
       ? capRoutePoints([...state.routePoints, [filteredFix.lat, filteredFix.lon] as RoutePoint])
       : state.routePoints;
 
-  // Distância e tempo medem o mesmo segmento entre âncoras filtradas. Como a
-  // âncora acompanha paradas silenciosamente, o tempo parado não entra na
-  // retomada nem é preciso estimar duração a partir de velocidade futura.
-  const segmentSeconds =
+  // Distância e tempo medem o mesmo segmento entre âncoras filtradas. Quando
+  // a última evidência de movimento é antiga, descontamos a interrupção que
+  // antecedeu a retomada; assim o catch-up da mediana preserva os metros reais
+  // sem carregar o tempo em que o corredor ficou parado.
+  const anchorSegmentSeconds =
     movementAccepted && state.lastGpsTimestamp != null
       ? Math.max(0, (filteredFix.timestamp - state.lastGpsTimestamp) / 1000)
       : 0;
+  const freshSegmentSeconds =
+    movementAccepted && state.lastGpsFixTs != null
+      ? Math.max(0, (rawFix.timestamp - state.lastGpsFixTs) / 1000)
+      : 0;
+  const elapsedSinceMovement =
+    movementAccepted && state.lastMovementTs != null
+      ? Math.max(0, (nowTs - state.lastMovementTs) / 1000)
+      : 0;
+  // Pequenas variações de meio segundo são artefato da mediana; lacunas
+  // maiores indicam uma parada/perda de evidência anterior à retomada.
+  const interruptionSeconds =
+    elapsedSinceMovement > MOVEMENT_INTERRUPTION_GRACE_S ? Math.max(0, elapsedSinceMovement - freshSegmentSeconds) : 0;
+  const segmentSeconds = movementAccepted
+    ? Math.max(0, anchorSegmentSeconds - interruptionSeconds)
+    : 0;
   const movingSeconds = state.movingSeconds + segmentSeconds;
 
   const directSpeedMps =
