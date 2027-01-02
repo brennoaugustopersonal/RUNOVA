@@ -280,6 +280,8 @@ describe('exportação GPX incremental', () => {
             speedMps: 3,
             accuracyM: 8,
             isFiltered: false,
+            event: 'start' as const,
+            distanceKm: 0,
           },
           {
             lat: -23.5001,
@@ -313,6 +315,53 @@ describe('exportação GPX incremental', () => {
 
     createUrl.mockRestore();
     revokeUrl.mockRestore();
+    vi.restoreAllMocks();
+  });
+});
+
+
+describe('corte de waypoints no GPX', () => {
+  it('volta para routePoints quando o trecho detalhado não contém o início', async () => {
+    let exportedBlob: Blob | null = null;
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+      exportedBlob = blob as Blob;
+      return 'blob:runova-test';
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+
+    downloadGpx(
+      [
+        [-23.5, -46.6],
+        [-23.5001, -46.6],
+        [-23.5002, -46.6],
+      ],
+      'Longa',
+      '2027-01-01T10:00:00Z',
+      'longa.gpx',
+      {
+        waypoints: [
+          {
+            lat: -23.5001,
+            lon: -46.6,
+            timestampMs: Date.parse('2027-01-01T11:00:00Z'),
+            distanceKm: 8,
+            isFiltered: false,
+          },
+          {
+            lat: -23.5002,
+            lon: -46.6,
+            timestampMs: Date.parse('2027-01-01T11:00:01Z'),
+            distanceKm: 8.01,
+            isFiltered: false,
+          },
+        ],
+      }
+    );
+
+    const text = await exportedBlob!.text();
+    expect(text).toContain('lat="-23.500000" lon="-46.600000"');
+    createUrl.mockRestore();
     vi.restoreAllMocks();
   });
 });

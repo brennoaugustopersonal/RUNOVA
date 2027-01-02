@@ -50,6 +50,8 @@ export function downloadGpx(
       speedMps?: number;
       accuracyM?: number | null;
       isFiltered?: boolean;
+      event?: 'start' | 'end' | null;
+      distanceKm?: number;
     }>;
     metricSamples?: Array<{
       streamType: string;
@@ -81,6 +83,8 @@ export function downloadGpx(
       timestampMs: point.timestampMs,
       speedMps: point.speedMps,
       accuracyM: point.accuracyM,
+      event: point.event,
+      distanceKm: point.distanceKm,
     }));
   const fallback = routePoints.map(([lat, lon]) => ({
     lat,
@@ -89,7 +93,10 @@ export function downloadGpx(
     speedMps: undefined,
     accuracyM: undefined,
   }));
-  const source = detailed.length >= 2 ? detailed : fallback;
+  const detailedCoversStart = detailed.some(
+    (point) => point.event === 'start' || (point.distanceKm ?? Number.POSITIVE_INFINITY) <= 0.05
+  );
+  const source = detailed.length >= 2 && detailedCoversStart ? detailed : fallback;
 
   const points = source
     .map((point) => {
