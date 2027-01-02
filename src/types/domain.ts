@@ -155,7 +155,10 @@ export interface PlanGeneratorInput {
 export interface TrainingPlanProgress {
   activePlanId: string | null;
   completedWorkoutIds: string[];
+  /** Data de início do plano atualmente ativo (compatibilidade com versões antigas). */
   startedAt: string | null;
+  /** Datas de início preservadas por plano, para permitir trocar e voltar sem trocar o calendário. */
+  planStartedAt?: Record<string, string>;
 }
 
 export interface GhostPacerData {

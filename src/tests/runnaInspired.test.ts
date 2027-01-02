@@ -6,6 +6,8 @@ import {
   processGpsUpdate,
 } from '../services/runEngine';
 import {
+  DEFAULT_PLAN_PROGRESS,
+  activateTrainingPlan,
   adaptPlanToProgress,
   adaptWorkoutForWeather,
   generateTrainingPlan,
@@ -191,6 +193,35 @@ describe('planejamento local', () => {
     expect(a.workouts.length).toBeGreaterThanOrEqual(a.weeks * 2);
     expect(a.workouts.some((workout) => workout.type === 'long')).toBe(true);
     expect(a.workouts.some((workout) => workout.type === 'interval' || workout.type === 'tempo')).toBe(true);
+  });
+
+  it('preserva a data de início ao trocar e voltar de plano', () => {
+    const firstStart = '2026-12-01T10:00:00.000Z';
+    const secondStart = '2026-12-10T10:00:00.000Z';
+    const first = activateTrainingPlan({ ...DEFAULT_PLAN_PROGRESS }, 'plan-a', firstStart);
+    const second = activateTrainingPlan(first, 'plan-b', secondStart);
+    const back = activateTrainingPlan(second, 'plan-a', '2026-12-20T10:00:00.000Z');
+
+    expect(second.planStartedAt?.['plan-a']).toBe(firstStart);
+    expect(back.startedAt).toBe(firstStart);
+    expect(back.planStartedAt?.['plan-b']).toBe(secondStart);
+  });
+
+  it('adaptação usa a data do próprio plano, não a do plano ativo atual', () => {
+    const plan = generateTrainingPlan(input);
+    const originalFuture = plan.workouts.find((workout) => workout.week >= 2);
+    const progress = {
+      activePlanId: 'outro-plano',
+      completedWorkoutIds: [],
+      startedAt: new Date().toISOString(),
+      planStartedAt: {
+        [plan.id]: new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString(),
+        'outro-plano': new Date().toISOString(),
+      },
+    };
+    const adapted = adaptPlanToProgress(plan, progress, new Date());
+    const adaptedFuture = adapted.workouts.find((workout) => workout.id === originalFuture?.id);
+    expect(adaptedFuture?.targetDistanceKm).toBeLessThan(originalFuture?.targetDistanceKm ?? 0);
   });
 
   it('adaptação reduz volume futuro quando a aderência é baixa', () => {

@@ -332,6 +332,7 @@ export const DEFAULT_PLAN_PROGRESS: TrainingPlanProgress = {
   activePlanId: null,
   completedWorkoutIds: [],
   startedAt: null,
+  planStartedAt: {},
 };
 
 export function getPlanProgress(): TrainingPlanProgress {
@@ -340,16 +341,53 @@ export function getPlanProgress(): TrainingPlanProgress {
     const raw = localStorage.getItem(PLAN_PROGRESS_KEY);
     if (!raw) return { ...DEFAULT_PLAN_PROGRESS };
     const parsed = JSON.parse(raw) as Partial<TrainingPlanProgress>;
+    const planStartedAt =
+      parsed.planStartedAt && typeof parsed.planStartedAt === 'object' && !Array.isArray(parsed.planStartedAt)
+        ? Object.fromEntries(
+            Object.entries(parsed.planStartedAt).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string'
+            )
+          )
+        : {};
     return {
       activePlanId: typeof parsed.activePlanId === 'string' ? parsed.activePlanId : null,
       completedWorkoutIds: Array.isArray(parsed.completedWorkoutIds)
         ? parsed.completedWorkoutIds.filter((id): id is string => typeof id === 'string')
         : [],
       startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null,
+      planStartedAt,
     };
   } catch {
     return { ...DEFAULT_PLAN_PROGRESS };
   }
+}
+
+function progressWithActivatedPlan(
+  current: TrainingPlanProgress,
+  planId: string,
+  nowIso = new Date().toISOString()
+): TrainingPlanProgress {
+  const planStartedAt = { ...(current.planStartedAt || {}) };
+  // Migra o formato antigo antes de trocar de plano; senão a data original se perde.
+  if (current.activePlanId && current.startedAt && !planStartedAt[current.activePlanId]) {
+    planStartedAt[current.activePlanId] = current.startedAt;
+  }
+  const startedAt = planStartedAt[planId] ?? nowIso;
+  planStartedAt[planId] = startedAt;
+  return {
+    ...current,
+    activePlanId: planId,
+    startedAt,
+    planStartedAt,
+  };
+}
+
+export function activateTrainingPlan(
+  current: TrainingPlanProgress,
+  planId: string,
+  nowIso = new Date().toISOString()
+): TrainingPlanProgress {
+  return savePlanProgress(progressWithActivatedPlan(current, planId, nowIso));
 }
 
 export function savePlanProgress(progress: TrainingPlanProgress): TrainingPlanProgress {
@@ -373,9 +411,8 @@ export function togglePlanWorkoutCompleted(
     ? current.completedWorkoutIds.filter((id) => id !== workoutId)
     : [...current.completedWorkoutIds, workoutId];
   return savePlanProgress({
-    activePlanId: current.activePlanId ?? planId,
+    ...progressWithActivatedPlan(current, planId),
     completedWorkoutIds,
-    startedAt: current.startedAt ?? new Date().toISOString(),
   });
 }
 
@@ -646,6 +683,19 @@ export function getAllTrainingPlans(): TrainingPlanTemplate[] {
   return [...getGeneratedPlans(), ...TRAINING_PLANS];
 }
 
+function planStartAnchor(
+  plan: TrainingPlanTemplate,
+  progress: TrainingPlanProgress,
+  fallbackIso: string
+): string {
+  return (
+    progress.planStartedAt?.[plan.id] ??
+    (progress.activePlanId === plan.id ? progress.startedAt : null) ??
+    plan.generatedAt ??
+    fallbackIso
+  );
+}
+
 /**
  * Adaptação local por aderência: treinos futuros são reduzidos quando houve
  * sessões perdidas ou levemente progredidos quando a aderência está alta.
@@ -655,7 +705,7 @@ export function adaptPlanToProgress(
   progress: TrainingPlanProgress,
   now = new Date()
 ): TrainingPlanTemplate {
-  const anchor = progress.startedAt ?? plan.generatedAt ?? now.toISOString();
+  const anchor = planStartAnchor(plan, progress, now.toISOString());
   const anchorMs = Date.parse(anchor);
   if (!Number.isFinite(anchorMs)) return plan;
   const currentWeek = clamp(Math.floor((now.getTime() - anchorMs) / (7 * 24 * 3600 * 1000)) + 1, 1, plan.weeks);
@@ -711,7 +761,7 @@ export function realignPlanCalendar(
   now = new Date()
 ): TrainingPlanTemplate {
   const shift = clamp(Math.round(shiftWeeks), 1, 4);
-  const anchor = progress.startedAt ?? plan.generatedAt ?? now.toISOString();
+  const anchor = planStartAnchor(plan, progress, now.toISOString());
   const anchorMs = Date.parse(anchor);
   const currentWeek = Number.isFinite(anchorMs)
     ? clamp(Math.floor((now.getTime() - anchorMs) / (7 * 24 * 3600 * 1000)) + 1, 1, plan.weeks)

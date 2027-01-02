@@ -3,6 +3,7 @@ import { X, CalendarCheck2, CheckCircle2, Circle, Play, ChevronRight, Wand2, Ref
 import { useModalA11y } from '../hooks/useModalA11y';
 import {
   TRAINING_PLANS,
+  activateTrainingPlan,
   adaptPlanToProgress,
   generateTrainingPlan,
   getAllTrainingPlans,
@@ -10,7 +11,6 @@ import {
   realignPlanCalendar,
   saveAdaptedGeneratedPlan,
   saveGeneratedPlan,
-  savePlanProgress,
   togglePlanWorkoutCompleted,
 } from '../services/trainingPlans';
 import { WORKOUT_TYPE_COLORS, WORKOUT_TYPE_LABELS } from '../services/workoutService';
@@ -72,11 +72,7 @@ export function TrainingPlansModal({
 
   const handleActivatePlan = (planId: string) => {
     setSelectedPlanId(planId);
-    const next = savePlanProgress({
-      ...progress,
-      activePlanId: planId,
-      startedAt: progress.startedAt ?? new Date().toISOString(),
-    });
+    const next = activateTrainingPlan(progress, planId);
     setProgress(next);
   };
 
@@ -92,11 +88,7 @@ export function TrainingPlansModal({
     setPlans(getAllTrainingPlans());
     setSelectedPlanId(plan.id);
     setShowGenerator(false);
-    const next = savePlanProgress({
-      ...progress,
-      activePlanId: plan.id,
-      startedAt: new Date().toISOString(),
-    });
+    const next = activateTrainingPlan(progress, plan.id);
     setProgress(next);
   };
 
