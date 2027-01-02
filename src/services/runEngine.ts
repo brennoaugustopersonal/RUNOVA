@@ -742,10 +742,9 @@ export function processGpsUpdate(
       ? capRoutePoints([...state.routePoints, [filteredFix.lat, filteredFix.lon] as RoutePoint])
       : state.routePoints;
 
-  // Distância e tempo precisam medir o mesmo segmento: da âncora anterior até
-  // a posição mediana atual. A exceção é a retomada após parada: a âncora pode
-  // ser antiga/mediana, então contar a lacuna inteira transformaria tempo parado
-  // em tempo de corrida. Nesse caso usamos apenas a evidência fresca do novo fix.
+  // Distância e tempo precisam medir o mesmo deslocamento. A regressão da
+  // janela estima a velocidade real do trecho; assim uma parada antes da
+  // retomada não infla o tempo apenas porque a âncora é anterior à parada.
   const anchorSegmentSeconds =
     movementAccepted && state.lastGpsTimestamp != null
       ? Math.max(0, (filteredFix.timestamp - state.lastGpsTimestamp) / 1000)
@@ -754,10 +753,11 @@ export function processGpsUpdate(
     movementAccepted && state.lastGpsFixTs != null
       ? Math.max(0, (rawFix.timestamp - state.lastGpsFixTs) / 1000)
       : 0;
+  const slopeMps = slopeKmh / 3.6;
+  const slopeBasedSeconds =
+    movementAccepted && slopeMps > 0 ? (addedKm * 1000) / slopeMps : 0;
   const segmentSeconds = movementAccepted
-    ? state.isStationary
-      ? Math.min(anchorSegmentSeconds, freshSegmentSeconds)
-      : anchorSegmentSeconds
+    ? Math.min(anchorSegmentSeconds, Math.max(freshSegmentSeconds, slopeBasedSeconds))
     : 0;
   const movingSeconds = state.movingSeconds + segmentSeconds;
 
