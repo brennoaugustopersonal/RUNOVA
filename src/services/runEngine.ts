@@ -694,40 +694,37 @@ export function processGpsUpdate(
     accelerationPlausible &&
     positionalEvidence &&
     dopplerSaysMoving;
-  const closingPendingMovement =
-    !movementAccepted &&
-    mustReanchor &&
-    movedM >= moveGateM &&
-    state.lastMovementTs != null;
-  const accepted = movementAccepted || closingPendingMovement;
+  const accepted = movementAccepted;
 
   const addedKm = accepted ? movedM / 1000 : 0;
   const newDistanceKm = state.currentDistanceKm + addedKm;
 
-  const stationaryNoiseReanchor =
-    state.isStationary &&
-    state.lastMovementTs != null &&
-    movedM < moveGateM &&
-    slopeKmh < MIN_GPS_SPEED_KMH;
+  // Enquanto a regressão indica parada, deslocamentos dentro da precisão do
+  // GPS são tratados como ruído e a âncora acompanha a posição parada. Isso
+  // evita tanto jitter quanto tempo parado herdado na próxima retomada.
+  const slowNoiseReanchor =
+    slopeKmh < MIN_GPS_SPEED_KMH && movedM < Math.max(acc, moveGateM);
   const canSilentlyReanchor =
     usableForDistance &&
     state.lastPosition != null &&
     !accepted &&
     !dopplerMoving &&
     slopeKmh < MIN_GPS_SPEED_KMH &&
-    (movedM < noiseFloorM || stationaryNoiseReanchor);
+    (movedM < noiseFloorM || slowNoiseReanchor);
 
   const warmupAnchoring = usableForDistance && (state.lastPosition == null || !warmedUp);
   const anchorMoves =
     usableForDistance && (accepted || warmupAnchoring || mustReanchor || canSilentlyReanchor);
-  const anchorFix = closingPendingMovement ? rawFix : filteredFix;
+  const anchorFix = mustReanchor ? rawFix : filteredFix;
   const lastPosition = anchorMoves
     ? { lat: anchorFix.lat, lon: anchorFix.lon }
     : state.lastPosition;
   const anchorTimestamp = anchorMoves ? anchorFix.timestamp : state.lastGpsTimestamp;
-  const gpsPositionWindow = accepted || mustReanchor
-    ? windowBeforeAnchor.filter((fix) => fix.timestamp >= filteredFix.timestamp)
-    : windowBeforeAnchor;
+  const gpsPositionWindow = mustReanchor
+    ? [rawFix]
+    : accepted
+      ? windowBeforeAnchor.filter((fix) => fix.timestamp >= filteredFix.timestamp)
+      : windowBeforeAnchor;
 
   const gpsReanchorPending = state.gpsReanchorPending === true ? !anchorMoves : false;
 
@@ -742,23 +739,13 @@ export function processGpsUpdate(
       ? capRoutePoints([...state.routePoints, [filteredFix.lat, filteredFix.lon] as RoutePoint])
       : state.routePoints;
 
-  // Distância e tempo precisam medir o mesmo deslocamento. A regressão da
-  // janela estima a velocidade real do trecho; assim uma parada antes da
-  // retomada não infla o tempo apenas porque a âncora é anterior à parada.
-  const anchorSegmentSeconds =
+  // Distância e tempo medem o mesmo segmento entre âncoras filtradas. Como a
+  // âncora acompanha paradas silenciosamente, o tempo parado não entra na
+  // retomada nem é preciso estimar duração a partir de velocidade futura.
+  const segmentSeconds =
     movementAccepted && state.lastGpsTimestamp != null
       ? Math.max(0, (filteredFix.timestamp - state.lastGpsTimestamp) / 1000)
       : 0;
-  const freshSegmentSeconds =
-    movementAccepted && state.lastGpsFixTs != null
-      ? Math.max(0, (rawFix.timestamp - state.lastGpsFixTs) / 1000)
-      : 0;
-  const slopeMps = slopeKmh / 3.6;
-  const slopeBasedSeconds =
-    movementAccepted && slopeMps > 0 ? (addedKm * 1000) / slopeMps : 0;
-  const segmentSeconds = movementAccepted
-    ? Math.min(anchorSegmentSeconds, Math.max(freshSegmentSeconds, slopeBasedSeconds))
-    : 0;
   const movingSeconds = state.movingSeconds + segmentSeconds;
 
   const directSpeedMps =

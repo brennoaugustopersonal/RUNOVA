@@ -4,6 +4,7 @@ import {
   createInitialRunState,
   estimateSmoothedSpeedMps,
   processGpsUpdate,
+  tickGpsRun,
 } from '../services/runEngine';
 import {
   DEFAULT_PLAN_PROGRESS,
@@ -104,6 +105,49 @@ describe('motor de ritmo inspirado no Runna', () => {
         processGpsUpdate(state, -23.586 + i * 0.000027, -46.657, 8, 10_000 + i * 1000, 3) ?? state;
     }
     expect(state.currentDistanceKm).toBeGreaterThan(0);
+  });
+
+  it('mantém tempo em movimento alinhado durante aceleração sustentada', () => {
+    let state: RunState = {
+      ...createInitialRunState(10, 60, 'gps'),
+      status: 'running' as const,
+      startedAt: 0,
+    };
+    let latitude = -5.5264;
+    for (let i = 0; i < 50; i++) {
+      if (i > 0) latitude += i < 20 ? 0.000027 : 0.000045;
+      state = processGpsUpdate(state, latitude, -47.4917, 8, i * 1000, null) ?? state;
+      state = tickGpsRun(state, 1, i * 1000);
+    }
+
+    // 3 s de aquecimento mais a latência natural do filtro explicam a pequena
+    // diferença; uma estimativa contaminada pela velocidade futura ficaria bem abaixo.
+    expect(state.movingSeconds).toBeGreaterThanOrEqual(45);
+    expect(state.movingSeconds).toBeLessThanOrEqual(48);
+  });
+
+  it('reancora após perda longa sem somar salto de distância', () => {
+    const state: RunState = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running' as const,
+      lastPosition: { lat: -23.587, lon: -46.657 },
+      lastGpsTimestamp: 0,
+      lastGpsFixTs: 0,
+      lastMovementTs: 0,
+      gpsFixCount: 8,
+      gpsPositionWindow: [],
+      gpsReanchorPending: true,
+      isStationary: true,
+      movingSeconds: 100,
+    };
+
+    const recovered =
+      processGpsUpdate(state, -23.577, -46.657, 8, 20_000, 3) ?? state;
+
+    expect(recovered.currentDistanceKm).toBe(0);
+    expect(recovered.movingSeconds).toBe(100);
+    expect(recovered.lastPosition?.lat).toBeCloseTo(-23.577, 6);
+    expect(recovered.gpsReanchorPending).toBe(false);
   });
 
   it('início por movimento aguarda deslocamento real e registra evento', () => {
