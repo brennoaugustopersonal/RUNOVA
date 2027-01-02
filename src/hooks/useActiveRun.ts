@@ -310,8 +310,11 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
   }, []);
 
   const pauseRun = useCallback((source: 'manual' | 'auto' = 'manual') => {
+    // Handlers React passam o MouseEvent como primeiro argumento; só valores
+    // explícitos vindos da máquina de movimento podem marcar pausa automática.
+    const pauseOrigin: 'manual' | 'auto' = source === 'auto' ? 'auto' : 'manual';
     soundService.playPauseSound();
-    if (source !== 'auto') voiceService.speakPause();
+    if (pauseOrigin !== 'auto') voiceService.speakPause();
     triggerHaptic('medium');
     lastTickTsRef.current = null;
     void releaseWakeLock();
@@ -326,11 +329,11 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
         speedKmh: 0,
         currentPaceMinKm: 0,
         currentSpeedMps: 0,
-        pauseSource: source,
+        pauseSource: pauseOrigin,
         pauseEvents: [
           ...(prev.pauseEvents || []),
           {
-            type: source === 'auto' ? ('auto_pause' as const) : ('manual_pause' as const),
+            type: pauseOrigin === 'auto' ? ('auto_pause' as const) : ('manual_pause' as const),
             timestampMs: now,
             elapsedSeconds: prev.elapsedSeconds,
           },
