@@ -289,7 +289,8 @@ function SessionSummaryModalFn({
                 routePoints,
                 `RUNOVA ${formatDistance(distanceKm, 2)} km`,
                 runData.date,
-                `runova-${runData.id}.gpx`
+                `runova-${runData.id}.gpx`,
+                { waypoints: runData.waypoints, metricSamples: runData.metricSamples }
               )
             }
             className="flex items-center justify-center gap-1 py-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-bold text-slate-300 hover:text-[#ffb800] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"

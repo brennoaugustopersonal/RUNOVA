@@ -108,6 +108,13 @@ class VoiceService {
     );
   }
 
+  /** Feedback curto por faixa de ritmo — fácil de entender em movimento. */
+  speakPaceBand(band: 'fast' | 'slow' | 'on-pace'): void {
+    if (band === 'fast') this.speak('Ritmo rápido demais. Alivie um pouco.');
+    else if (band === 'slow') this.speak('Ritmo abaixo da faixa. Acelere gradualmente.');
+    else this.speak('Ritmo dentro da faixa. Continue assim.');
+  }
+
   speakFinish(totalDistanceKm: number): void {
     const distance = Number.isFinite(totalDistanceKm) ? totalDistanceKm : 0;
     this.speak(

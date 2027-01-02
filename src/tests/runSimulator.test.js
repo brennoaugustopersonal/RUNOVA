@@ -412,6 +412,135 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
     expect(state.movingSeconds).toBeLessThan(110);
   });
 
+  it('registra distância com fixes precisos espaçados a cada 6 segundos', () => {
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    for (let i = 0; i < 20; i++) {
+      const updated = processGpsUpdate(
+        state,
+        -5.5264 + i * 0.000162,
+        -47.4917,
+        8,
+        i * 6000,
+        null
+      );
+      state = updated ?? state;
+      state = tickGpsRun(state, 6, i * 6000);
+    }
+
+    expect(state.currentDistanceKm).toBeGreaterThan(0.2);
+    expect(state.movingSeconds).toBeGreaterThan(0);
+  });
+
+  it('não soma uma parada curta ao tempo em movimento da retomada', () => {
+    const baseLat = -5.5264;
+    const baseLon = -47.4917;
+    const stepLat = 0.000027;
+    const latAt = (index) => baseLat + index * stepLat;
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    const feed = (index, latitude, speed) => {
+      const updated = processGpsUpdate(state, latitude, baseLon, 8, index * 1000, speed);
+      state = updated ?? state;
+      state = tickGpsRun(state, 1, index * 1000);
+    };
+
+    for (let i = 0; i < 60; i++) feed(i, latAt(i), null);
+    for (let i = 60; i < 70; i++) feed(i, latAt(59), 0);
+    const distanceAtStopEnd = state.currentDistanceKm;
+    const movingAtStopEnd = state.movingSeconds;
+    for (let i = 70; i < 110; i++) feed(i, latAt(i - 10), null);
+
+    const addedMeters = (state.currentDistanceKm - distanceAtStopEnd) * 1000;
+    const addedMovingSeconds = state.movingSeconds - movingAtStopEnd;
+    expect(addedMovingSeconds).toBeGreaterThan(10);
+    expect(addedMeters / addedMovingSeconds).toBeGreaterThan(2);
+    expect(addedMeters / addedMovingSeconds).toBeLessThan(4);
+  });
+
+  it('preserva metros reais e desconta parada curta com GPS preciso', () => {
+    const baseLat = -5.5264;
+    const baseLon = -47.4917;
+    const stepLat = 0.000045;
+    const latAt = (index) => baseLat + index * stepLat;
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    const feed = (index, latitude, speed) => {
+      state = processGpsUpdate(state, latitude, baseLon, 3, index * 1000, speed) ?? state;
+      state = tickGpsRun(state, 1, index * 1000);
+    };
+
+    for (let i = 0; i < 60; i++) feed(i, latAt(i), null);
+    for (let i = 60; i < 70; i++) feed(i, latAt(59), 0);
+    const distanceAtStopEnd = state.currentDistanceKm;
+    const movingAtStopEnd = state.movingSeconds;
+    for (let i = 70; i < 110; i++) feed(i, latAt(i - 10), null);
+
+    const addedMeters = (state.currentDistanceKm - distanceAtStopEnd) * 1000;
+    const addedMovingSeconds = state.movingSeconds - movingAtStopEnd;
+    expect(distanceAtStopEnd).toBeGreaterThan(0.28);
+    expect(state.currentDistanceKm).toBeGreaterThan(0.47);
+    expect(addedMovingSeconds).toBeGreaterThan(35);
+    expect(addedMovingSeconds).toBeLessThan(42);
+    expect(addedMeters / addedMovingSeconds).toBeGreaterThan(4);
+    expect(addedMeters / addedMovingSeconds).toBeLessThan(6);
+  });
+
+  it('não desconta latência de aceite como parada em movimento contínuo', () => {
+    let state = {
+      ...createInitialRunState(10, 60, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    for (let i = 0; i < 80; i++) {
+      state = processGpsUpdate(state, -5.5264 + i * 0.000018, -47.4917, 15, i * 1000, null) ?? state;
+      state = tickGpsRun(state, 1, i * 1000);
+    }
+
+    const speedMps = (state.currentDistanceKm * 1000) / state.movingSeconds;
+    expect(state.movingSeconds).toBeGreaterThan(65);
+    expect(speedMps).toBeGreaterThan(1.7);
+    expect(speedMps).toBeLessThan(2.3);
+  });
+
+  it('não aceita deriva direcional quando o Doppler informa parada', () => {
+    const baseLat = -5.5264;
+    const baseLon = -47.4917;
+    const stepLat = 0.000045;
+    const latAt = (index) => baseLat + index * stepLat;
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    const feed = (index, latitude, speed) => {
+      state = processGpsUpdate(state, latitude, baseLon, 3, index * 1000, speed) ?? state;
+      state = tickGpsRun(state, 1, index * 1000);
+    };
+
+    for (let i = 0; i < 60; i++) feed(i, latAt(i), null);
+    const distanceBeforeDrift = state.currentDistanceKm;
+    for (let i = 60; i < 70; i++) {
+      feed(i, latAt(59) + (i - 59) * 0.000009, 0);
+    }
+
+    expect(state.currentDistanceKm).toBe(distanceBeforeDrift);
+  });
+
   it('mede a velocidade desde a âncora, não desde o último fix descartado', () => {
     let state = {
       ...createInitialRunState(5, 30, 'gps'),

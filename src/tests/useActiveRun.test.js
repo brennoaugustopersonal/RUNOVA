@@ -185,6 +185,18 @@ describe('useActiveRun', () => {
     expect(state.pausedAccumMs).toBeGreaterThanOrEqual(0);
   });
 
+  it('pauseRun ignora evento de clique e mantém origem manual serializável', () => {
+    const { result } = renderHook(() => useActiveRun());
+
+    act(() => { result.current.requestStartRun(5, 30); });
+    act(() => { result.current.handleCountdownComplete(); });
+    act(() => { result.current.pauseRun({ type: 'click' }); });
+
+    expect(result.current.runState.pauseSource).toBe('manual');
+    expect(result.current.runState.pauseEvents.at(-1).type).toBe('manual_pause');
+    expect(() => JSON.stringify(result.current.runState)).not.toThrow();
+  });
+
   it('toggleSpeedMultiplier cicla entre [1,2,3,5,10]', () => {
     const { result } = renderHook(() => useActiveRun());
 

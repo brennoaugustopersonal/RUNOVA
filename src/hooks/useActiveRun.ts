@@ -15,7 +15,9 @@ import {
   saveActiveRunSnapshot,
   loadActiveRunSnapshot,
   clearActiveRunSnapshot,
+  getSettings,
 } from '../services/storageService';
+import { motionService } from '../services/motionService';
 import type { ActiveRunSnapshot, RunMode, RunState } from '../types/domain';
 
 const SPEED_OPTIONS = [1, 2, 3, 5, 10];
@@ -33,6 +35,7 @@ function resetGpsTracking(state: RunState): RunState {
     lastPosition: null,
     displayPosition: null,
     lastGpsTimestamp: null,
+    lastGpsFixTs: null,
     lastMovementTs: null,
     gpsFixCount: 0,
     gpsPositionWindow: [],
@@ -41,6 +44,9 @@ function resetGpsTracking(state: RunState): RunState {
     speedKmh: 0,
     currentPaceMinKm: 0,
     rollingPaces: [],
+    speedEvidence: [],
+    currentSpeedMps: 0,
+    paceBand: 'unknown',
     gpsDegraded: false,
     gpsErrorCode: null,
     gpsErrorMessage: null,
@@ -96,6 +102,10 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const snapshotTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const lastPaceAlertRef = useRef(0);
+  const motionStoppedStreakRef = useRef(0);
+  const motionMovingStreakRef = useRef(0);
+  const lastAutoResumeTsRef = useRef(0);
+  const lastPaceBandRef = useRef<'fast' | 'slow' | 'on-pace' | 'unknown' | null>(null);
 
   onRunCompletedRef.current = onRunCompleted;
   runStateRef.current = runState;
@@ -243,14 +253,24 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     lastSnapshotSigRef.current = '';
     gpsSignalStateRef.current = 'ok';
     lastPaceAlertRef.current = Date.now();
+    lastPaceBandRef.current = null;
     lastTickTsRef.current = performance.now();
 
     soundService.playStartSound();
     voiceService.speakStart();
     triggerHaptic('success');
 
-    const initialState = options
-      ? createInitialRunState(targetDistanceKm, targetDurationMinutes, mode, options)
+    const settings = getSettings();
+    const mergedOptions: RunStartOptions = {
+      ...(options || {}),
+      startOnMotion: options?.startOnMotion ?? settings.startOnMotionEnabled ?? false,
+      autoPause: options?.autoPause ?? settings.autoPauseEnabled ?? false,
+    };
+    const needsMergedOptions = Boolean(
+      options || mergedOptions.startOnMotion || mergedOptions.autoPause
+    );
+    const initialState = needsMergedOptions
+      ? createInitialRunState(targetDistanceKm, targetDurationMinutes, mode, mergedOptions)
       : createInitialRunState(targetDistanceKm, targetDurationMinutes, mode);
     initialState.status = 'running';
     initialState.startedAt = Date.now();
@@ -289,17 +309,37 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     setResumeAvailable(null);
   }, []);
 
-  const pauseRun = useCallback(() => {
+  const pauseRun = useCallback((source: 'manual' | 'auto' = 'manual') => {
+    // Handlers React passam o MouseEvent como primeiro argumento; só valores
+    // explícitos vindos da máquina de movimento podem marcar pausa automática.
+    const pauseOrigin: 'manual' | 'auto' = source === 'auto' ? 'auto' : 'manual';
     soundService.playPauseSound();
-    voiceService.speakPause();
+    if (pauseOrigin !== 'auto') voiceService.speakPause();
     triggerHaptic('medium');
     lastTickTsRef.current = null;
     void releaseWakeLock();
-    setRunState((prev) =>
-      prev && prev.status !== 'paused'
-        ? { ...prev, status: 'paused', pausedAtMs: Date.now(), isStationary: true, speedKmh: 0 }
-        : prev
-    );
+    setRunState((prev) => {
+      if (!prev || prev.status === 'paused') return prev;
+      const now = Date.now();
+      return {
+        ...prev,
+        status: 'paused',
+        pausedAtMs: now,
+        isStationary: true,
+        speedKmh: 0,
+        currentPaceMinKm: 0,
+        currentSpeedMps: 0,
+        pauseSource: pauseOrigin,
+        pauseEvents: [
+          ...(prev.pauseEvents || []),
+          {
+            type: pauseOrigin === 'auto' ? ('auto_pause' as const) : ('manual_pause' as const),
+            timestampMs: now,
+            elapsedSeconds: prev.elapsedSeconds,
+          },
+        ],
+      };
+    });
   }, [releaseWakeLock]);
 
   const resumeRun = useCallback(() => {
@@ -311,11 +351,21 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     setRunState((prev) => {
       if (!prev || prev.status === 'running') return prev;
       const pausedFor = prev.pausedAtMs != null ? Math.max(0, Date.now() - prev.pausedAtMs) : 0;
+      const now = Date.now();
       return resetGpsTracking({
         ...prev,
         status: 'running',
         pausedAccumMs: (prev.pausedAccumMs || 0) + pausedFor,
         pausedAtMs: null,
+        pauseSource: null,
+        pauseEvents: [
+          ...(prev.pauseEvents || []),
+          {
+            type: prev.pauseSource === 'auto' ? ('auto_resume' as const) : ('manual_resume' as const),
+            timestampMs: now,
+            elapsedSeconds: prev.elapsedSeconds,
+          },
+        ],
       });
     });
   }, [requestWakeLock]);
@@ -446,6 +496,87 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     };
   }, [runStatus, runMode]);
 
+  // Sensores de movimento: auto-pausa com histerese e apoio ao start-on-motion.
+  // O GPS continua sendo a fonte de verdade para iniciar distância/tempo.
+  const motionRelevant = Boolean(runState?.autoPauseEnabled || runState?.waitingForMotion);
+  useEffect(() => {
+    if (!motionRelevant || !motionService.isSupported()) return undefined;
+    motionStoppedStreakRef.current = 0;
+    motionMovingStreakRef.current = 0;
+
+    const started = motionService.start((event) => {
+      if (event.kind === 'moving') {
+        motionMovingStreakRef.current += 1;
+        motionStoppedStreakRef.current = 0;
+      } else if (event.kind === 'stationary') {
+        motionStoppedStreakRef.current += 1;
+        motionMovingStreakRef.current = 0;
+      }
+
+      setRunState((prev) => {
+        if (!prev) return prev;
+
+        // Retomada automática: 3 evidências consecutivas de movimento.
+        if (
+          prev.status === 'paused' &&
+          prev.pauseSource === 'auto' &&
+          event.kind === 'moving' &&
+          motionMovingStreakRef.current >= 3
+        ) {
+          const now = Date.now();
+          const pausedFor = prev.pausedAtMs != null ? Math.max(0, now - prev.pausedAtMs) : 0;
+          lastTickTsRef.current = performance.now();
+          void requestWakeLock();
+          return resetGpsTracking({
+            ...prev,
+            status: 'running',
+            pausedAccumMs: (prev.pausedAccumMs || 0) + pausedFor,
+            pausedAtMs: null,
+            pauseSource: null,
+            pauseEvents: [
+              ...(prev.pauseEvents || []),
+              { type: 'auto_resume' as const, timestampMs: now, elapsedSeconds: prev.elapsedSeconds },
+            ],
+          });
+        }
+
+        // Pausa automática: 10 evidências paradas + GPS parado há pelo menos 8 s.
+        const now = Date.now();
+        const stoppedForMs = prev.lastMovementTs != null ? now - prev.lastMovementTs : Infinity;
+        if (
+          prev.status === 'running' &&
+          prev.autoPauseEnabled &&
+          !prev.waitingForMotion &&
+          event.kind === 'stationary' &&
+          motionStoppedStreakRef.current >= 10 &&
+          stoppedForMs >= 8000
+        ) {
+          lastTickTsRef.current = null;
+          void releaseWakeLock();
+          return {
+            ...prev,
+            status: 'paused',
+            pausedAtMs: now,
+            isStationary: true,
+            speedKmh: 0,
+            currentPaceMinKm: 0,
+            currentSpeedMps: 0,
+            pauseSource: 'auto',
+            pauseEvents: [
+              ...(prev.pauseEvents || []),
+              { type: 'auto_pause' as const, timestampMs: now, elapsedSeconds: prev.elapsedSeconds },
+            ],
+          };
+        }
+
+        return prev;
+      });
+    });
+
+    if (!started) return undefined;
+    return () => motionService.stop();
+  }, [motionRelevant, releaseWakeLock, requestWakeLock]);
+
   // Timer baseado em relógio real — resistente ao throttling em segundo plano
   useEffect(() => {
     if (runStatus !== 'running') {
@@ -524,6 +655,26 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     }
   }, [gpsDegraded, runMode, runStatus]);
 
+  // Aviso falado apenas na transição real para pausa automática.
+  const pauseSource = runState?.pauseSource ?? null;
+  const wasRunningRef = useRef(false);
+  useEffect(() => {
+    const runningNow = runStatus === 'running';
+    if (wasRunningRef.current && runStatus === 'paused' && pauseSource === 'auto') {
+      voiceService.speak('Pausa automática.');
+    }
+    wasRunningRef.current = runningNow;
+  }, [pauseSource, runStatus]);
+
+  // Confirma retomada automática sem depender de efeitos dentro do updater de estado.
+  const lastPauseEvent = runState?.pauseEvents?.[runState.pauseEvents.length - 1];
+  useEffect(() => {
+    if (lastPauseEvent?.type !== 'auto_resume') return;
+    if (lastPauseEvent.timestampMs <= lastAutoResumeTsRef.current) return;
+    lastAutoResumeTsRef.current = lastPauseEvent.timestampMs;
+    voiceService.speakResume();
+  }, [lastPauseEvent?.type, lastPauseEvent?.timestampMs]);
+
   // Coach de voz para transições de treino intervalado
   const activeIntervalSteps = runState?.intervalSteps;
   const elapsed = runState?.elapsedSeconds ?? 0;
@@ -539,6 +690,18 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     }
   }, [activeIntervalSteps, elapsed, runStatus]);
 
+  // Feedback por faixa: fala apenas na transição sustentada de fast/slow/on-pace.
+  const paceBand = runState?.paceBand ?? 'unknown';
+  useEffect(() => {
+    if (runStatus !== 'running' || elapsed < 45 || paceBand === 'unknown') return;
+    if (paceBand === lastPaceBandRef.current) return;
+    const now = Date.now();
+    if (now - lastPaceAlertRef.current < 60000) return;
+    lastPaceBandRef.current = paceBand;
+    lastPaceAlertRef.current = now;
+    voiceService.speakPaceBand?.(paceBand);
+  }, [paceBand, elapsed, runStatus]);
+
   // Coach de ritmo: alerta no máximo a cada 2 minutos quando desvia do alvo
   const currentPace = runState?.currentPaceMinKm ?? 0;
   const targetPace = runState?.targetPaceMinKm ?? 0;
@@ -547,10 +710,11 @@ export function useActiveRun(onRunCompleted?: RunCompletedHandler): UseActiveRun
     if (activeIntervalSteps?.length) return; // em intervalado os avisos seguem as fases
     const now = Date.now();
     if (now - lastPaceAlertRef.current < PACE_ALERT_INTERVAL_MS) return;
+    if (paceBand !== 'unknown') return;
     if (Math.abs(currentPace - targetPace) * 60 < 25) return;
     lastPaceAlertRef.current = now;
     voiceService.speakPaceAlert?.(currentPace, targetPace);
-  }, [currentPace, targetPace, elapsed, runStatus, activeIntervalSteps]);
+  }, [currentPace, targetPace, elapsed, runStatus, activeIntervalSteps, paceBand]);
 
   return {
     runState,

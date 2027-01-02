@@ -21,6 +21,8 @@ import { useActiveRun } from './hooks/useActiveRun';
 import { useSettings } from './hooks/useSettings';
 import { useShoes } from './hooks/useShoes';
 import { buildWorkoutSteps } from './services/workoutService';
+import { adaptWorkoutForWeather } from './services/trainingPlans';
+import { fetchCurrentWeather } from './services/weatherService';
 import type { RunStartOptions } from './services/runEngine';
 import type { PlanWorkout, RunRecord, RunMode, ShoeRecord, UnitSystem } from './types/domain';
 
@@ -50,6 +52,9 @@ const BadgesGrid = lazy(() =>
 );
 const PersonalRecordsCard = lazy(() =>
   import('./components/PersonalRecordsCard').then((m) => ({ default: m.PersonalRecordsCard }))
+);
+const PaceInsightsCard = lazy(() =>
+  import('./components/PaceInsightsCard').then((m) => ({ default: m.PaceInsightsCard }))
 );
 const WeeklyVolumeChart = lazy(() =>
   import('./components/WeeklyVolumeChart').then((m) => ({ default: m.WeeklyVolumeChart }))
@@ -297,6 +302,13 @@ function AppContent() {
   } = useActiveRun(handleRunCompleted);
   // Fonte única: estado do hook (useActiveRun:357). Sem clobber de onDisconnect.
   const bluetoothConnected = runState?.bluetoothHrConnected ?? false;
+  const activeRunRef = useRef(runState);
+  const countdownVisibleRef = useRef(showCountdown);
+
+  useEffect(() => {
+    activeRunRef.current = runState;
+    countdownVisibleRef.current = showCountdown;
+  }, [runState, showCountdown]);
 
   const handleOpenSetup = useCallback(() => setIsSetupOpen(true), []);
   const handleCloseSetup = useCallback(() => setIsSetupOpen(false), []);
@@ -333,19 +345,65 @@ function AppContent() {
 
   const handleStartPlanWorkout = useCallback(
     (workout: PlanWorkout) => {
-      const intervalSteps = workout.intervalConfig
-        ? buildWorkoutSteps(workout.intervalConfig)
-        : undefined;
-      requestStartRun(workout.targetDistanceKm, workout.targetDurationMinutes, 'gps', {
-        isFreeRun: Boolean(intervalSteps?.length),
-        workoutType: workout.type,
-        workoutTitle: workout.title,
-        intervalSteps,
-        intervalConfig: workout.intervalConfig ?? null,
-        planWorkoutId: workout.id,
-      });
+      const startWorkout = (finalWorkout: PlanWorkout) => {
+        // A adaptação climática é assíncrona; se outra corrida/contagem começou
+        // nesse intervalo, a resposta atrasada não pode substituir a sessão atual.
+        if (activeRunRef.current || countdownVisibleRef.current) return;
+        const intervalSteps = finalWorkout.intervalConfig
+          ? buildWorkoutSteps(finalWorkout.intervalConfig)
+          : undefined;
+        requestStartRun(finalWorkout.targetDistanceKm, finalWorkout.targetDurationMinutes, 'gps', {
+          isFreeRun: Boolean(intervalSteps?.length),
+          workoutType: finalWorkout.type,
+          workoutTitle: finalWorkout.title,
+          intervalSteps,
+          intervalConfig: finalWorkout.intervalConfig ?? null,
+          planWorkoutId: finalWorkout.id,
+        });
+      };
+
+      const adaptAndStart = async () => {
+        if (settings.weatherAdaptationEnabled === false || !('geolocation' in navigator)) {
+          startWorkout(workout);
+          return;
+        }
+        try {
+          const position = await new Promise<GeolocationPosition | null>((resolve) => {
+            const timeout = window.setTimeout(() => resolve(null), 2500);
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                window.clearTimeout(timeout);
+                resolve(pos);
+              },
+              () => {
+                window.clearTimeout(timeout);
+                resolve(null);
+              },
+              { enableHighAccuracy: false, timeout: 2000, maximumAge: 300000 }
+            );
+          });
+          if (!position) {
+            startWorkout(workout);
+            return;
+          }
+          const weather = await fetchCurrentWeather(
+            position.coords.latitude,
+            position.coords.longitude
+          );
+          const adapted = adaptWorkoutForWeather(workout, weather);
+          startWorkout(
+            adapted.advice
+              ? { ...adapted.workout, title: `${adapted.workout.title} · clima` }
+              : adapted.workout
+          );
+        } catch {
+          startWorkout(workout);
+        }
+      };
+
+      void adaptAndStart();
     },
-    [requestStartRun]
+    [requestStartRun, settings.weatherAdaptationEnabled]
   );
 
   const handleSelectHistoryRun = useCallback(
@@ -511,6 +569,9 @@ function AppContent() {
                     <Suspense fallback={<Skeleton height="h-40" />}>
                       <WeeklyVolumeChart runs={runs} units={settings.units} />
                     </Suspense>
+                    <Suspense fallback={<Skeleton height="h-24" />}>
+                      <PaceInsightsCard runs={runs} units={settings.units} />
+                    </Suspense>
                     <Suspense fallback={<Skeleton height="h-40" />}>
                       <PersonalRecordsCard runs={runs} units={settings.units} />
                     </Suspense>
@@ -591,7 +652,7 @@ function AppContent() {
         onCancel={() => setConfirmClear(false)}
       />
 
-      {showCountdown && <CountdownView onComplete={handleCountdownComplete} />}
+      {showCountdown && <CountdownView startSeconds={settings.countdownSeconds ?? 3} onComplete={handleCountdownComplete} />}
 
       {isRunActive && !showCountdown && (
         <Suspense fallback={null}>

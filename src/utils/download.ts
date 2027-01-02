@@ -41,19 +41,111 @@ export function downloadGpx(
   routePoints: Array<[number, number]>,
   name: string,
   startedAt: string,
-  filename: string
+  filename: string,
+  extras?: {
+    waypoints?: Array<{
+      lat: number;
+      lon: number;
+      timestampMs: number;
+      speedMps?: number;
+      accuracyM?: number | null;
+      isFiltered?: boolean;
+      event?: 'start' | 'end' | null;
+      distanceKm?: number;
+    }>;
+    metricSamples?: Array<{
+      streamType: string;
+      timestampMs: number;
+      value: number;
+    }>;
+  }
 ): void {
-  const escapeXml = (s: string): string =>
-    s.replace(/[<>&'"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[c] ?? c);
+  const escapeXml = (value: string): string =>
+    value.replace(/[<>&'"]/g, (char) => ({
+      '<': '&lt;',
+      '>': '&gt;',
+      '&': '&amp;',
+      "'": '&apos;',
+      '"': '&quot;',
+    })[char] ?? char);
   const parsed = new Date(startedAt);
   const time = Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
   const safeName = escapeXml(String(name ?? 'RUNOVA'));
-  const points = routePoints
-    .map(([lat, lon]) => `      <trkpt lat="${lat.toFixed(6)}" lon="${lon.toFixed(6)}"></trkpt>`)
+  const hrSamples = (extras?.metricSamples || [])
+    .filter((sample) => sample.streamType === 'heartRate' && Number.isFinite(sample.value))
+    .sort((a, b) => a.timestampMs - b.timestampMs);
+
+  const detailed = (extras?.waypoints || [])
+    .filter((point) => point.isFiltered !== true && Number.isFinite(point.lat) && Number.isFinite(point.lon))
+    .map((point) => ({
+      lat: point.lat,
+      lon: point.lon,
+      timestampMs: point.timestampMs,
+      speedMps: point.speedMps,
+      accuracyM: point.accuracyM,
+      event: point.event,
+      distanceKm: point.distanceKm,
+    }));
+  const fallback = routePoints.map(([lat, lon]) => ({
+    lat,
+    lon,
+    timestampMs: undefined,
+    speedMps: undefined,
+    accuracyM: undefined,
+  }));
+  const detailedCoversStart = detailed.some(
+    (point) => point.event === 'start' || (point.distanceKm ?? Number.POSITIVE_INFINITY) <= 0.05
+  );
+  const source = detailed.length >= 2 && detailedCoversStart ? detailed : fallback;
+
+  const points = source
+    .map((point) => {
+      const lines = [`      <trkpt lat="${point.lat.toFixed(6)}" lon="${point.lon.toFixed(6)}">`];
+      if (point.timestampMs) {
+        lines.push(`        <time>${new Date(point.timestampMs).toISOString()}</time>`);
+      }
+
+      const nearestHr =
+        point.timestampMs && hrSamples.length > 0
+          ? hrSamples.reduce<(typeof hrSamples)[number] | null>((best, sample) => {
+              const diff = Math.abs(sample.timestampMs - (point.timestampMs ?? 0));
+              if (diff > 2000) return best;
+              if (!best) return sample;
+              return diff < Math.abs(best.timestampMs - (point.timestampMs ?? 0)) ? sample : best;
+            }, null)
+          : null;
+      const trackPointLines: string[] = [];
+      if (nearestHr) {
+        trackPointLines.push(`            <gpxtpx:hr>${Math.round(nearestHr.value)}</gpxtpx:hr>`);
+      }
+      if ((point.speedMps ?? 0) > 0) {
+        trackPointLines.push(`            <gpxtpx:speed>${Number(point.speedMps).toFixed(2)}</gpxtpx:speed>`);
+      }
+      const extensionLines: string[] = [];
+      if (trackPointLines.length > 0) {
+        extensionLines.push(
+          '          <gpxtpx:TrackPointExtension>',
+          ...trackPointLines,
+          '          </gpxtpx:TrackPointExtension>'
+        );
+      }
+      if (point.accuracyM != null) {
+        extensionLines.push(
+          '          <runova:RunovaPointExtension>',
+          `            <runova:accuracy>${Number(point.accuracyM).toFixed(1)}</runova:accuracy>`,
+          '          </runova:RunovaPointExtension>'
+        );
+      }
+      if (extensionLines.length > 0) {
+        lines.push('        <extensions>', ...extensionLines, '        </extensions>');
+      }
+      lines.push('      </trkpt>');
+      return lines.join('\n');
+    })
     .join('\n');
 
   const gpx = `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="RUNOVA" xmlns="http://www.topografix.com/GPX/1/1">
+<gpx version="1.1" creator="RUNOVA" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1" xmlns:runova="https://runova.app/gpx/1">
   <metadata>
     <name>${safeName}</name>
     <time>${time}</time>

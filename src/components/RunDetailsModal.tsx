@@ -211,7 +211,8 @@ function RunDetailsModalFn({
                 routePoints,
                 `RUNOVA ${formatDistance(run.distanceKm, 2)} km`,
                 run.date,
-                `runova-${run.id}.gpx`
+                `runova-${run.id}.gpx`,
+                { waypoints: run.waypoints, metricSamples: run.metricSamples }
               )
             }
             className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-slate-300 hover:text-[#ffb800] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
