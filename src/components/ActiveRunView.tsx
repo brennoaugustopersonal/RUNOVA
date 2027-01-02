@@ -26,6 +26,7 @@ import { voiceService } from '../services/voiceService';
 import { RouteMap } from './RouteMap';
 import { ConfirmDialog } from './ConfirmDialog';
 import { getMetricConfidence } from '../services/physioEstimation';
+import { MIN_RELIABLE_DISTANCE_KM, MIN_RELIABLE_MOVING_S } from '../services/runEngine';
 import { computeGhostDelta, getActiveWorkoutStep } from '../services/workoutService';
 import type { RunState, UnitSystem } from '../types/domain';
 
@@ -147,7 +148,8 @@ function ActiveRunViewFn({
     !isPaused && (gpsFixCount ?? 0) <= 2 && routePoints.length === 0 && !mapCurrentPos;
   const noMovementYet =
     !isPaused && !awaitingGpsFix && elapsedSeconds >= 5 && currentDistanceKm < 0.02;
-  const isShortRun = elapsedSeconds < 60 || currentDistanceKm < 0.2;
+  const isShortRun =
+    currentDistanceKm < MIN_RELIABLE_DISTANCE_KM || movingSeconds < MIN_RELIABLE_MOVING_S;
   const unit = distanceUnitLabel(units);
   const activeStep = getActiveWorkoutStep(intervalSteps, elapsedSeconds);
   const ghostDelta = computeGhostDelta(ghostPacer, movingSeconds || elapsedSeconds, currentDistanceKm);
