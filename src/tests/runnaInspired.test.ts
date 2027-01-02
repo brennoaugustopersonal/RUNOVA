@@ -79,7 +79,7 @@ describe('motor de ritmo inspirado no Runna', () => {
     }
   });
 
-  it('lacuna de GPS reancora sem contar salto como distância ou movimento', () => {
+  it('lacuna de GPS não conta movimento sem evidência positional nova', () => {
     let state: RunState = {
       ...createInitialRunState(5, 30, 'gps'),
       status: 'running' as const,
@@ -95,8 +95,8 @@ describe('motor de ritmo inspirado no Runna', () => {
       processGpsUpdate(state, -23.586, -46.657, 8, 10_000, 3) ?? state;
     expect(afterGap.currentDistanceKm).toBe(0);
     expect(afterGap.movingSeconds).toBe(10);
-    expect(afterGap.lastPosition?.lat).toBeCloseTo(-23.586, 6);
-    expect(afterGap.gpsFixCount).toBe(1);
+    expect(afterGap.lastPosition?.lat).toBeCloseTo(-23.587, 6);
+    expect(afterGap.gpsFixCount).toBe(4);
 
     state = afterGap;
     for (let i = 1; i <= 8; i++) {

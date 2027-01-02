@@ -412,6 +412,30 @@ describe('processGpsUpdate - filtros de GPS parado (regressão do bug real)', ()
     expect(state.movingSeconds).toBeLessThan(110);
   });
 
+  it('registra distância com fixes precisos espaçados a cada 6 segundos', () => {
+    let state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running',
+      startedAt: 0,
+    };
+
+    for (let i = 0; i < 20; i++) {
+      const updated = processGpsUpdate(
+        state,
+        -5.5264 + i * 0.000162,
+        -47.4917,
+        8,
+        i * 6000,
+        null
+      );
+      state = updated ?? state;
+      state = tickGpsRun(state, 6, i * 6000);
+    }
+
+    expect(state.currentDistanceKm).toBeGreaterThan(0.2);
+    expect(state.movingSeconds).toBeGreaterThan(0);
+  });
+
   it('mede a velocidade desde a âncora, não desde o último fix descartado', () => {
     let state = {
       ...createInitialRunState(5, 30, 'gps'),

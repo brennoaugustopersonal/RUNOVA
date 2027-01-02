@@ -83,7 +83,6 @@ const SPEED_WINDOW_MS = 40_000;
 const SPEED_HOLD_MS = 3_000;
 const SPEED_ZERO_MS = 7_000;
 const SPEED_EMISSION_INTERVAL_MS = 3_500;
-const GPS_FIX_CONTINUITY_MS = 5_000;
 const MIN_SPEED_FOR_FEEDBACK_MPS = 0.37;
 
 interface SplitResult {
@@ -641,40 +640,6 @@ export function processGpsUpdate(
   };
 
   const rawFix: GpsFixSample = { lat: latitude, lon: longitude, timestamp: nowTs };
-  const continuityBroken =
-    usableForDistance &&
-    state.lastGpsFixTs != null &&
-    nowTs - state.lastGpsFixTs > GPS_FIX_CONTINUITY_MS;
-
-  // Sem fixes frescos não há evidência do percurso durante a lacuna. Reancorar
-  // evita tanto o salto de distância quanto a contagem da lacuna como movimento.
-  if (continuityBroken) {
-    return {
-      ...state,
-      gpsAccuracy: Math.round(acc),
-      gpsDegraded: false,
-      gpsErrorCode: null,
-      gpsErrorMessage: null,
-      gpsFixCount: 1,
-      isStationary: true,
-      speedKmh: 0,
-      currentPaceMinKm: 0,
-      currentSpeedMps: 0,
-      paceBand: 'unknown',
-      gpsReanchorPending: false,
-      lastPosition: { lat: latitude, lon: longitude },
-      displayPosition: liveDisplayPosition,
-      lastGpsTimestamp: nowTs,
-      lastGpsFixTs: nowTs,
-      gpsPositionWindow: [rawFix],
-      speedEvidence: pruneSpeedEvidence(state.speedEvidence, nowTs),
-      waypoints: appendTrackWaypoint(
-        state.waypoints,
-        buildTrackWaypoint(state, rawFix, Math.round(acc), true)
-      ),
-    };
-  }
-
   const windowBeforeAnchor = usableForDistance
     ? [...(state.gpsPositionWindow || []), rawFix].slice(-GPS_WINDOW_SIZE)
     : [];
