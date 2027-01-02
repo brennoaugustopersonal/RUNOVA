@@ -135,6 +135,9 @@ function ActiveRunViewFn({
     isFreeRun,
     intervalSteps,
     ghostPacer,
+    waitingForMotion,
+    paceBand,
+    workoutTitle,
   } = runState;
 
   const mapCurrentPos = displayPosition ?? (lastPosition ? { ...lastPosition, accuracy: gpsAccuracy } : null);
@@ -200,7 +203,11 @@ function ActiveRunViewFn({
             />
             <span>
               {isPaused
-                ? 'EM PAUSA'
+                ? runState.pauseSource === 'auto'
+                  ? 'PAUSA AUTO'
+                  : 'EM PAUSA'
+                : waitingForMotion
+                  ? 'AGUARDANDO MOVIMENTO'
                 : awaitingGpsFix
                   ? 'BUSCANDO GPS…'
                   : gpsDegraded
@@ -275,10 +282,15 @@ function ActiveRunViewFn({
 
         {(awaitingGpsFix || noMovementYet || (mode === 'gps' && gpsErrorMessage)) && !isPaused && (
           <div className="relative z-10 space-y-2" role="status">
+            {waitingForMotion && (
+              <p className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[11px] text-emerald-200 leading-relaxed">
+                Início por movimento ativo: o cronômetro e a distância começam quando o GPS confirmar deslocamento real.
+              </p>
+            )}
             {awaitingGpsFix && (
               <p className="p-3 rounded-xl bg-sky-500/10 border border-sky-500/20 text-[11px] text-sky-200 leading-relaxed">
                 Buscando sinal GPS… vá para área aberta e comece a se mover. O cronômetro corre,
-                mas a distância só anda com fixes reais (±25 m ou melhor, mín. 15 m).
+                mas a distância só anda com fixes reais (±20 m ou melhor, deslocamento mín. 3 m).
               </p>
             )}
             {mode === 'gps' && gpsErrorMessage && !awaitingGpsFix && (
@@ -352,6 +364,29 @@ function ActiveRunViewFn({
               {Math.abs(ghostDelta.deltaMeters)} m · {ghostDelta.ahead ? 'à frente' : 'atrás'}
             </span>
           </div>
+        )}
+
+        {paceBand && paceBand !== 'unknown' && !isPaused && currentPaceMinKm > 0 && (
+          <p
+            className={`relative z-10 px-3.5 py-2 rounded-2xl border text-center text-xs font-extrabold ${
+              paceBand === 'on-pace'
+                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                : 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+            }`}
+            role="status"
+          >
+            {paceBand === 'on-pace'
+              ? 'Ritmo dentro da faixa'
+              : paceBand === 'fast'
+                ? 'Ritmo rápido demais — alivie'
+                : 'Ritmo abaixo da faixa — acelere gradualmente'}
+          </p>
+        )}
+
+        {workoutTitle && (
+          <p className="relative z-10 text-center text-[11px] font-bold text-slate-400 -my-1">
+            {workoutTitle}
+          </p>
         )}
 
         {/* Anel duplo ou mapa */}

@@ -103,6 +103,15 @@ function validateRunData(data: Partial<RunRecord> & Record<string, unknown>) {
     calories: Math.round(toNonNegative(data.calories)),
     completedGoal: Boolean(data.completedGoal),
     routePoints: trimRoutePoints(data.routePoints),
+    waypoints: Array.isArray(data.waypoints)
+      ? data.waypoints.filter((w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon)).slice(-1000)
+      : [],
+    pauseEvents: Array.isArray(data.pauseEvents)
+      ? data.pauseEvents.filter((e) => e && typeof e.type === 'string').slice(-200)
+      : [],
+    metricSamples: Array.isArray(data.metricSamples)
+      ? data.metricSamples.filter((m) => m && typeof m.streamType === 'string' && Number.isFinite(m.value)).slice(-900)
+      : [],
     splits: Array.isArray(data.splits) ? data.splits : [],
     heartRateHistory: Array.isArray(data.heartRateHistory)
       ? data.heartRateHistory.slice(-600)
@@ -137,6 +146,9 @@ function writeRuns(updatedRuns: RunRecord[]): StorageWriteResult {
         const stripped = updatedRuns.map((r) => ({
           ...r,
           routePoints: (r.routePoints || []).slice(0, 200),
+          waypoints: (r.waypoints || []).slice(-300),
+          pauseEvents: (r.pauseEvents || []).slice(-100),
+          metricSamples: (r.metricSamples || []).slice(-150),
           heartRateHistory: (r.heartRateHistory || []).slice(-100),
         }));
         localStorage.setItem(STORAGE_KEY, JSON.stringify(stripped));
@@ -270,6 +282,9 @@ export function saveActiveRunSnapshot(runState: RunState | null): boolean {
         ...runState,
         routePoints: trimRoutePoints(runState.routePoints).slice(-2000),
         heartRateHistory: (runState.heartRateHistory || []).slice(-300),
+        waypoints: (runState.waypoints || []).slice(-1000),
+        pauseEvents: (runState.pauseEvents || []).slice(-200),
+        metricSamples: (runState.metricSamples || []).slice(-400),
       },
     };
     localStorage.setItem(ACTIVE_RUN_KEY, JSON.stringify(snapshot));
@@ -301,7 +316,17 @@ export function loadActiveRunSnapshot(): ActiveRunSnapshot | null {
         gpsFixCount: Number.isFinite(state.gpsFixCount) ? state.gpsFixCount : 0,
         lastMovementTs: state.lastMovementTs ?? null,
         gpsPositionWindow: Array.isArray(state.gpsPositionWindow) ? state.gpsPositionWindow : [],
+        lastGpsFixTs: state.lastGpsFixTs ?? null,
         gpsReanchorPending: state.gpsReanchorPending === true,
+        waypoints: Array.isArray(state.waypoints) ? state.waypoints : [],
+        pauseEvents: Array.isArray(state.pauseEvents) ? state.pauseEvents : [],
+        metricSamples: Array.isArray(state.metricSamples) ? state.metricSamples : [],
+        speedEvidence: Array.isArray(state.speedEvidence) ? state.speedEvidence : [],
+        currentSpeedMps: Number.isFinite(state.currentSpeedMps) ? state.currentSpeedMps : 0,
+        paceBand: state.paceBand ?? 'unknown',
+        pauseSource: state.pauseSource ?? null,
+        waitingForMotion: state.waitingForMotion === true,
+        autoPauseEnabled: state.autoPauseEnabled === true,
         pausedAccumMs: Number.isFinite(state.pausedAccumMs) ? state.pausedAccumMs : 0,
         pausedAtMs: state.pausedAtMs ?? null,
       },
@@ -332,6 +357,10 @@ export const DEFAULT_SETTINGS: UserSettings = {
   audioCuesKm: true,
   weeklyGoalKm: 15,
   defaultShoeId: null,
+  autoPauseEnabled: false,
+  startOnMotionEnabled: false,
+  countdownSeconds: 3,
+  weatherAdaptationEnabled: true,
 };
 
 const SETTINGS_BOUNDS: Record<string, [number, number]> = {
@@ -355,6 +384,12 @@ function sanitizeSettings(raw: Partial<UserSettings>): UserSettings {
   merged.units = merged.units === 'imperial' ? 'imperial' : 'metric';
   merged.voiceMuted = Boolean(merged.voiceMuted);
   merged.audioCuesKm = merged.audioCuesKm !== false;
+  merged.autoPauseEnabled = Boolean(merged.autoPauseEnabled);
+  merged.startOnMotionEnabled = Boolean(merged.startOnMotionEnabled);
+  merged.countdownSeconds = [3, 5, 10].includes(Number(merged.countdownSeconds))
+    ? Number(merged.countdownSeconds)
+    : 3;
+  merged.weatherAdaptationEnabled = merged.weatherAdaptationEnabled !== false;
   merged.defaultShoeId =
     typeof merged.defaultShoeId === 'string' && merged.defaultShoeId.trim()
       ? merged.defaultShoeId

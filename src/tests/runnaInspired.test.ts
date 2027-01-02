@@ -1,0 +1,263 @@
+// @vitest-environment jsdom
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import {
+  createInitialRunState,
+  estimateSmoothedSpeedMps,
+  processGpsUpdate,
+} from '../services/runEngine';
+import {
+  adaptPlanToProgress,
+  adaptWorkoutForWeather,
+  generateTrainingPlan,
+  realignPlanCalendar,
+  getLocalPaceInsights,
+} from '../services/trainingPlans';
+import { loadActiveRunSnapshot, saveActiveRunSnapshot, clearActiveRunSnapshot } from '../services/storageService';
+import type { RunState } from '../types/domain';
+import { downloadGpx } from '../utils/download';
+
+describe('motor de ritmo inspirado no Runna', () => {
+  it('segura a velocidade por 3s e decai até zero em 7s sem evidência nova', () => {
+    const state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      speedEvidence: [
+        { timestampMs: 0, movingSeconds: 0, distanceM: 0, speedMps: 3 },
+        { timestampMs: 10_000, movingSeconds: 10, distanceM: 30, speedMps: 3 },
+      ],
+      currentSpeedMps: 3,
+    };
+
+    expect(estimateSmoothedSpeedMps(state, 12_000)).toBeCloseTo(3, 5);
+    expect(estimateSmoothedSpeedMps(state, 15_000)).toBeCloseTo(1.5, 5);
+    expect(estimateSmoothedSpeedMps(state, 17_000)).toBe(0);
+  });
+
+  it('grava waypoints, evidência e amostras de velocidade em movimento aceito', () => {
+    let state: RunState = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running' as const,
+      lastPosition: { lat: -23.587, lon: -46.657 },
+      lastGpsTimestamp: 0,
+      lastGpsFixTs: 0,
+      gpsFixCount: 3,
+      elapsedSeconds: 10,
+    };
+
+    for (let i = 1; i <= 12; i++) {
+      state =
+        processGpsUpdate(state, -23.587 + i * 0.000027, -46.657, 8, i * 1000, 3) ?? state;
+    }
+
+    expect(state.currentDistanceKm).toBeGreaterThan(0);
+    expect(state.waypoints?.length).toBeGreaterThan(0);
+    expect(state.speedEvidence?.length).toBeGreaterThan(0);
+    expect(state.metricSamples?.some((sample) => sample.streamType === 'speed')).toBe(true);
+    expect(state.paceBand).not.toBeUndefined();
+  });
+
+  it('início por movimento aguarda deslocamento real e registra evento', () => {
+    let state: RunState = {
+      ...createInitialRunState(5, 30, 'gps', { startOnMotion: true }),
+      status: 'running' as const,
+      lastPosition: { lat: -23.587, lon: -46.657 },
+      lastGpsTimestamp: 0,
+      lastGpsFixTs: 0,
+      gpsFixCount: 3,
+    };
+    expect(state.waitingForMotion).toBe(true);
+
+    for (let i = 1; i <= 12; i++) {
+      state =
+        processGpsUpdate(state, -23.587 + i * 0.000027, -46.657, 8, i * 1000, 3) ?? state;
+    }
+
+    expect(state.waitingForMotion).toBe(false);
+    expect(state.pauseEvents?.some((event) => event.type === 'start_on_motion')).toBe(true);
+    expect(state.startedAt).toBeGreaterThan(0);
+  });
+});
+
+describe('persistência incremental', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearActiveRunSnapshot();
+  });
+
+  it('snapshot preserva waypoints, eventos e amostras métricas', () => {
+    const state = {
+      ...createInitialRunState(5, 30, 'gps'),
+      status: 'running' as const,
+      waypoints: [
+        {
+          lat: -23.5,
+          lon: -46.6,
+          timestampMs: 1000,
+          elapsedSeconds: 1,
+          movingSeconds: 1,
+          distanceKm: 0.003,
+          speedMps: 3,
+          accuracyM: 8,
+          isFiltered: false,
+          event: 'start' as const,
+        },
+      ],
+      pauseEvents: [{ type: 'manual_pause' as const, timestampMs: 2000, elapsedSeconds: 10 }],
+      metricSamples: [
+        { streamType: 'speed' as const, timestampMs: 1000, elapsedSeconds: 1, value: 3 },
+      ],
+    };
+
+    expect(saveActiveRunSnapshot(state)).toBe(true);
+    const restored = loadActiveRunSnapshot()?.runState;
+    expect(restored?.waypoints).toHaveLength(1);
+    expect(restored?.pauseEvents).toHaveLength(1);
+    expect(restored?.metricSamples).toHaveLength(1);
+  });
+});
+
+describe('planejamento local', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  const input = {
+    goal: '10k' as const,
+    ability: 'intermediate' as const,
+    daysPerWeek: 3,
+    longRunDay: 6,
+    raceDate: null,
+    terrain: 'mixed' as const,
+    currentWeeklyKm: 15,
+    injuryRisk: 'medium' as const,
+    trainingFocus: 'finish' as const,
+  };
+
+  it('gera plano determinístico com semanas, longão e progressão', () => {
+    const a = generateTrainingPlan(input);
+    const b = generateTrainingPlan(input);
+    expect(a.id).toBe(b.id);
+    expect(a.weeks).toBeGreaterThanOrEqual(4);
+    expect(a.workouts.length).toBeGreaterThanOrEqual(a.weeks * 2);
+    expect(a.workouts.some((workout) => workout.type === 'long')).toBe(true);
+    expect(a.workouts.some((workout) => workout.type === 'interval' || workout.type === 'tempo')).toBe(true);
+  });
+
+  it('adaptação reduz volume futuro quando a aderência é baixa', () => {
+    const plan = generateTrainingPlan(input);
+    const first = plan.workouts[0];
+    const originalFuture = plan.workouts.find((workout) => workout.week >= 2);
+    const progress = {
+      activePlanId: plan.id,
+      completedWorkoutIds: [first.id],
+      startedAt: new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString(),
+    };
+    const adapted = adaptPlanToProgress(plan, progress, new Date());
+    const adaptedFuture = adapted.workouts.find((workout) => workout.id === originalFuture?.id);
+    expect(adaptedFuture?.targetDistanceKm).toBeLessThan(originalFuture?.targetDistanceKm ?? 0);
+    expect(adapted.adaptationSummary).toBeTruthy();
+  });
+
+  it('realinhamento move treinos futuros sem apagar concluídos', () => {
+    const plan = generateTrainingPlan(input);
+    const completedId = plan.workouts[0].id;
+    const progress = {
+      activePlanId: plan.id,
+      completedWorkoutIds: [completedId],
+      startedAt: new Date(Date.now() - 8 * 24 * 3600 * 1000).toISOString(),
+    };
+    const future = plan.workouts.find((workout) => workout.week >= 2);
+    const realigned = realignPlanCalendar(plan, progress, 1, new Date());
+    expect(realigned.workouts.find((workout) => workout.id === completedId)?.week).toBe(1);
+    expect(realigned.workouts.find((workout) => workout.id === future?.id)?.week).toBe((future?.week ?? 1) + 1);
+    expect(realigned.weeks).toBeGreaterThanOrEqual(plan.weeks);
+  });
+
+  it('adaptação climática reduz volume em calor forte', () => {
+    const plan = generateTrainingPlan(input);
+    const workout = plan.workouts.find((item) => item.type === 'long') ?? plan.workouts[0];
+    const adapted = adaptWorkoutForWeather(workout, {
+      temperature: 31,
+      feelsLike: 34,
+      humidity: 70,
+      description: 'Céu limpo',
+      emoji: '☀️',
+      windSpeed: 8,
+      uvIndex: 8,
+      weatherCode: 0,
+    });
+    expect(adapted.advice).toBeTruthy();
+    expect(adapted.workout.targetDistanceKm).toBeLessThan(workout.targetDistanceKm);
+  });
+
+  it('gera insights locais de ritmo após histórico suficiente', () => {
+    const runs = [
+      { distanceKm: 5, movingSeconds: 1450, durationSeconds: 1500, date: '2027-01-04T10:00:00Z' },
+      { distanceKm: 5, movingSeconds: 1475, durationSeconds: 1500, date: '2027-01-03T10:00:00Z' },
+      { distanceKm: 5, movingSeconds: 1500, durationSeconds: 1500, date: '2027-01-02T10:00:00Z' },
+      { distanceKm: 5, movingSeconds: 1700, durationSeconds: 1750, date: '2027-01-01T10:00:00Z' },
+    ];
+    const insights = getLocalPaceInsights(runs);
+    expect(insights.recentPaceMinKm).toBeGreaterThan(0);
+    expect(insights.trendSecPerKm).toBeGreaterThan(0);
+    expect(insights.recommendation).toContain('melhorou');
+  });
+});
+
+
+
+describe('exportação GPX incremental', () => {
+  it('usa waypoints válidos com tempo, velocidade e FC associada', async () => {
+    let exportedBlob: Blob | null = null;
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob: Blob | MediaSource) => {
+      exportedBlob = blob as Blob;
+      return 'blob:runova-test';
+    });
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+
+    downloadGpx(
+      [[-23.5, -46.6]],
+      'Teste',
+      '2027-01-01T10:00:00Z',
+      'teste.gpx',
+      {
+        waypoints: [
+          {
+            lat: -23.5,
+            lon: -46.6,
+            timestampMs: Date.parse('2027-01-01T10:00:01Z'),
+            speedMps: 3,
+            accuracyM: 8,
+            isFiltered: false,
+          },
+          {
+            lat: -23.5001,
+            lon: -46.6,
+            timestampMs: Date.parse('2027-01-01T10:00:02Z'),
+            speedMps: 3,
+            accuracyM: 8,
+            isFiltered: false,
+          },
+        ],
+        metricSamples: [
+          {
+            streamType: 'heartRate',
+            timestampMs: Date.parse('2027-01-01T10:00:01Z'),
+            value: 150,
+          },
+        ],
+      }
+    );
+
+    expect(exportedBlob).not.toBeNull();
+    const text = await exportedBlob!.text();
+    expect(text).toContain('<time>2027-01-01T10:00:01.000Z</time>');
+    expect(text).toContain('<hr>150</hr>');
+    expect(text).toContain('<speed>3.00</speed>');
+    expect(text).toContain('<accuracy>8.0</accuracy>');
+
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+    vi.restoreAllMocks();
+  });
+});

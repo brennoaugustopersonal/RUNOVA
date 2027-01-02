@@ -36,6 +36,51 @@ export interface GpsFixSample {
   timestamp: number;
 }
 
+/** Waypoint incremental da trilha, inclusive rejeições úteis para auditoria. */
+export interface TrackWaypoint {
+  lat: number;
+  lon: number;
+  timestampMs: number;
+  elapsedSeconds: number;
+  movingSeconds: number;
+  distanceKm: number;
+  speedMps: number;
+  accuracyM: number | null;
+  isFiltered: boolean;
+  event?: 'start' | 'end' | null;
+}
+
+export type PauseEventType =
+  | 'manual_pause'
+  | 'manual_resume'
+  | 'auto_pause'
+  | 'auto_resume'
+  | 'start_on_motion';
+
+export interface RunPauseEvent {
+  type: PauseEventType;
+  timestampMs: number;
+  elapsedSeconds: number;
+}
+
+export interface MetricSample {
+  streamType: 'heartRate' | 'speed' | 'cadence';
+  timestampMs: number;
+  elapsedSeconds: number;
+  value: number;
+  sourceDeviceName?: string | null;
+}
+
+/** Amostra acumulada usada pela estimativa de velocidade por janela. */
+export interface SpeedEvidenceSample {
+  timestampMs: number;
+  movingSeconds: number;
+  distanceM: number;
+  speedMps: number | null;
+}
+
+export type PaceBand = 'fast' | 'slow' | 'on-pace' | 'unknown';
+
 export type WorkoutType = 'easy' | 'tempo' | 'interval' | 'long' | 'race' | 'free';
 
 export type IntervalPhase = 'warmup' | 'work' | 'recovery' | 'cooldown';
@@ -83,11 +128,28 @@ export interface PlanWorkout {
 export interface TrainingPlanTemplate {
   id: string;
   name: string;
-  level: 'Iniciante' | 'Intermediário';
+  level: 'Iniciante' | 'Intermediário' | 'Avançado' | 'Personalizado';
   goalLabel: string;
   weeks: number;
   summary: string;
   workouts: PlanWorkout[];
+  source?: 'template' | 'generated';
+  generatedAt?: string;
+  adaptationSummary?: string;
+}
+
+export interface PlanGeneratorInput {
+  goal: '5k' | '10k' | 'half' | 'fitness';
+  ability: 'beginner' | 'intermediate' | 'advanced';
+  daysPerWeek: number;
+  longRunDay: number;
+  raceDate?: string | null;
+  terrain: 'flat' | 'mixed' | 'hilly';
+  currentWeeklyKm: number;
+  longestRunKm?: number;
+  strengthSessionsPerWeek?: number;
+  injuryRisk: 'low' | 'medium' | 'high';
+  trainingFocus: 'finish' | 'speed' | 'endurance';
 }
 
 export interface TrainingPlanProgress {
@@ -158,10 +220,25 @@ export interface RunState {
   heartRateHistory: HeartRateSample[];
   bluetoothHrConnected: boolean;
   lastGpsTimestamp: number | null;
+  /** Timestamp do último fix utilizável, mesmo quando ele não vira âncora. */
+  lastGpsFixTs?: number | null;
   /** Janela curta de fixes crus usada para mediana/regressão de movimento. */
   gpsPositionWindow?: GpsFixSample[];
   /** Após parada/perda de sinal, o próximo fix só reancora — nunca vira distância retroativa. */
   gpsReanchorPending?: boolean;
+  /** Trilha incremental auditável; waypoints filtrados não entram na distância. */
+  waypoints?: TrackWaypoint[];
+  pauseEvents?: RunPauseEvent[];
+  metricSamples?: MetricSample[];
+  /** Evidência acumulada de distância/tempo para ritmo suavizado por janela. */
+  speedEvidence?: SpeedEvidenceSample[];
+  /** Velocidade suavizada em m/s antes de conversão para km/h/pace. */
+  currentSpeedMps?: number;
+  paceBand?: PaceBand;
+  pauseSource?: 'manual' | 'auto' | null;
+  /** Quando true, a sessão já foi aceita mas o cronômetro aguarda movimento real. */
+  waitingForMotion?: boolean;
+  autoPauseEnabled?: boolean;
   elevationGainM: number;
   lastElevationM: number | null;
   startedAt: number | null;
@@ -188,6 +265,9 @@ export interface RunRecord {
   calories: number;
   completedGoal: boolean;
   routePoints: RoutePoint[];
+  waypoints?: TrackWaypoint[];
+  pauseEvents?: RunPauseEvent[];
+  metricSamples?: MetricSample[];
   splits: Split[];
   heartRateHistory: HeartRateSample[];
   mode: RunMode;
@@ -263,6 +343,10 @@ export interface UserSettings {
   audioCuesKm: boolean;
   weeklyGoalKm: number;
   defaultShoeId: string | null;
+  autoPauseEnabled?: boolean;
+  startOnMotionEnabled?: boolean;
+  countdownSeconds?: number;
+  weatherAdaptationEnabled?: boolean;
 }
 
 export interface ActiveRunSnapshot {

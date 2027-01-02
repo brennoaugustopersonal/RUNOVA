@@ -67,6 +67,9 @@ export function useRunHistory(): UseRunHistoryResult {
         : activeRunState.targetDistanceKm > 0 &&
           activeRunState.currentDistanceKm >= activeRunState.targetDistanceKm,
       routePoints: activeRunState.routePoints || [],
+      waypoints: activeRunState.waypoints || [],
+      pauseEvents: activeRunState.pauseEvents || [],
+      metricSamples: activeRunState.metricSamples || [],
       splits: activeRunState.splits || [],
       heartRateHistory: activeRunState.heartRateHistory || [],
       mode: activeRunState.mode || 'gps',

@@ -17,6 +17,7 @@ import { useModalA11y } from '../hooks/useModalA11y';
 import { estimateMaxHeartRate } from '../utils/calculations';
 import { getStorageUsageKb } from '../services/storageService';
 import { parseGpxToRuns } from '../services/gpxImport';
+import { motionService } from '../services/motionService';
 import { downloadJson } from '../utils/download';
 import { ShoesManager } from './ShoesManager';
 import type { RunRecord, ShoeRecord, UserSettings } from '../types/domain';
@@ -337,6 +338,73 @@ export function SettingsModal({
               className="w-5 h-5 accent-[#ff6d2e] cursor-pointer"
             />
           </label>
+          <label className="flex items-center justify-between gap-3">
+            <span className="text-sm font-semibold text-slate-300">Contagem regressiva</span>
+            <select
+              value={settings.countdownSeconds ?? 3}
+              onChange={(e) => onUpdate({ countdownSeconds: Number(e.target.value) })}
+              className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-white/10 text-sm text-white"
+              aria-label="Duração da contagem regressiva"
+            >
+              <option value={3}>3 s</option>
+              <option value={5}>5 s</option>
+              <option value={10}>10 s</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-slate-300">
+              Adaptar treinos ao clima
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.weatherAdaptationEnabled !== false}
+              onChange={(e) => onUpdate({ weatherAdaptationEnabled: e.target.checked })}
+              className="w-5 h-5 accent-[#ff6d2e] cursor-pointer"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-slate-300">
+              Iniciar ao detectar movimento
+            </span>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.startOnMotionEnabled)}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                if (!enabled) {
+                  onUpdate({ startOnMotionEnabled: false });
+                  return;
+                }
+                void motionService.requestPermission().then((granted) => {
+                  onUpdate({ startOnMotionEnabled: granted });
+                });
+              }}
+              className="w-5 h-5 accent-[#ff6d2e] cursor-pointer"
+            />
+          </label>
+          <label className="flex items-center justify-between gap-3 cursor-pointer">
+            <span className="text-sm font-semibold text-slate-300">
+              Pausa/retomada automática
+            </span>
+            <input
+              type="checkbox"
+              checked={Boolean(settings.autoPauseEnabled)}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                if (!enabled) {
+                  onUpdate({ autoPauseEnabled: false });
+                  return;
+                }
+                void motionService.requestPermission().then((granted) => {
+                  onUpdate({ autoPauseEnabled: granted });
+                });
+              }}
+              className="w-5 h-5 accent-[#ff6d2e] cursor-pointer"
+            />
+          </label>
+          <p className="text-[10px] text-slate-500 leading-snug">
+            Usa GPS e sensores de movimento quando o navegador/dispositivo permite.
+          </p>
         </div>
 
         <ShoesManager

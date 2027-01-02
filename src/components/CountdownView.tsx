@@ -3,13 +3,13 @@ import { Flame, SkipForward } from 'lucide-react';
 import { soundService } from '../services/soundService';
 import { triggerHaptic } from '../services/hapticService';
 
-const START_FROM = 3;
-
 interface CountdownViewProps {
   onComplete: () => void;
+  startSeconds?: number;
 }
 
-export function CountdownView({ onComplete }: CountdownViewProps) {
+export function CountdownView({ onComplete, startSeconds = 3 }: CountdownViewProps) {
+  const START_FROM = Math.max(1, Math.min(10, Math.round(startSeconds)));
   const [count, setCount] = useState(START_FROM);
   const onCompleteRef = useRef(onComplete);
   const completedRef = useRef(false);
@@ -30,7 +30,7 @@ export function CountdownView({ onComplete }: CountdownViewProps) {
     soundService.playTone(880, 'triangle', 0.3, 0.3);
     onCompleteRef.current();
     return undefined;
-  }, [count]);
+  }, [count, START_FROM]);
 
   const radius = 120;
   const circumference = 2 * Math.PI * radius;
